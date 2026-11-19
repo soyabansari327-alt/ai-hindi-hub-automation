@@ -1,0 +1,21 @@
+
+name: AI Hindi Hub Daily Automation
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 3 * * *'
+
+jobs:
+  daily-run:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Start automation
+        run: |
+          echo "AI Hindi Hub Automation Started"
+          echo "Daily workflow is running successfully"
+          date -u
+
+      - name: Finish
+        run: echo "Workflow completed successfully"
