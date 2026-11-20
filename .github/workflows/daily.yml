@@ -1,4 +1,3 @@
-
 name: AI Hindi Hub Daily Automation
 
 on:
@@ -11,11 +10,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Start automation
+      - name: Check YouTube Secrets
+        env:
+          CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: |
-          echo "AI Hindi Hub Automation Started"
-          echo "Daily workflow is running successfully"
-          date -u
+          test -n "$CLIENT_ID" && echo "Client ID configured"
+          test -n "$CLIENT_SECRET" && echo "Client Secret configured"
+          test -n "$REFRESH_TOKEN" && echo "Refresh Token configured"
 
       - name: Finish
-        run: echo "Workflow completed successfully"
+        run: echo "AI Hindi Hub workflow completed"
