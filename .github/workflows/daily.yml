@@ -1,5 +1,4 @@
 name: AI Hindi Hub Daily Automation
-
 on:
   workflow_dispatch:
   schedule:
@@ -27,3 +26,9 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_test.py
+
+      - name: Test Gemini API Connection
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python gemini_test.py
+
