@@ -2,8 +2,7 @@ import os
 import requests
 
 API_KEY = os.environ["GEMINI_API_KEY"]
-
-url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
 
 headers = {
     "Content-Type": "application/json",
