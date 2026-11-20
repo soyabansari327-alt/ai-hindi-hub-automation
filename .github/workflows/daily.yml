@@ -1,3 +1,4 @@
+
 name: AI Hindi Hub Daily Automation
 
 on:
@@ -10,15 +11,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check YouTube Secrets
-        env:
-          CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: |
-          test -n "$CLIENT_ID" && echo "Client ID configured"
-          test -n "$CLIENT_SECRET" && echo "Client Secret configured"
-          test -n "$REFRESH_TOKEN" && echo "Refresh Token configured"
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Finish
-        run: echo "AI Hindi Hub workflow completed"
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Test YouTube OAuth Connection
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python youtube_test.py
