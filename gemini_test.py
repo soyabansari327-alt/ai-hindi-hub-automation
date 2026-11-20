@@ -4,7 +4,7 @@ import time
 
 API_KEY = os.environ["GEMINI_API_KEY"]
 
-url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
+url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
 
 headers = {
     "Content-Type": "application/json",
@@ -19,7 +19,7 @@ data = {
     }]
 }
 
-MAX_ATTEMPTS = 6
+MAX_ATTEMPTS = 3
 
 for attempt in range(1, MAX_ATTEMPTS + 1):
     try:
@@ -29,23 +29,24 @@ for attempt in range(1, MAX_ATTEMPTS + 1):
             url,
             headers=headers,
             json=data,
-            timeout=(15, 90)
+            timeout=(15, 45)
         )
 
         print("HTTP Status:", response.status_code)
 
         if response.status_code in (429, 500, 502, 503, 504):
+
             if attempt == MAX_ATTEMPTS:
                 response.raise_for_status()
 
             retry_after = response.headers.get("Retry-After")
 
             if retry_after and retry_after.isdigit():
-                wait = min(int(retry_after), 180)
+                wait = min(int(retry_after), 30)
             else:
-                wait = min(10 * (2 ** (attempt - 1)), 120)
+                wait = 5 * attempt
 
-            print(f"Temporary server issue. Retrying in {wait} seconds...")
+            print(f"Temporary error. Retrying in {wait} seconds...")
             time.sleep(wait)
             continue
 
@@ -55,13 +56,15 @@ for attempt in range(1, MAX_ATTEMPTS + 1):
         print("SUCCESS: Gemini API connected!")
         break
 
-    except (requests.exceptions.Timeout,
-            requests.exceptions.ConnectionError) as e:
+    except (
+        requests.exceptions.Timeout,
+        requests.exceptions.ConnectionError
+    ) as e:
 
         if attempt == MAX_ATTEMPTS:
             raise
 
-        wait = min(10 * (2 ** (attempt - 1)), 120)
+        wait = 5 * attempt
         print("Network error:", str(e))
         print(f"Retrying in {wait} seconds...")
         time.sleep(wait)
