@@ -6,7 +6,7 @@ from pathlib import Path
 
 API_KEY = os.environ.get("GEMINI_API_KEY")
 
-MODEL = "gemini-3.5-flash-lite"
+MODEL = "gemini-3.1-flash-lite"
 URL = (
     f"https://generativelanguage.googleapis.com/v1beta/"
     f"models/{MODEL}:generateContent"
