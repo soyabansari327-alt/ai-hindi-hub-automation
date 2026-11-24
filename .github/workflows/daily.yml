@@ -32,3 +32,16 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python gemini_test.py
 
+      - name: Generate Hindi Story
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python story_generator.py
+
+      - name: Save Generated Story
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-hindi-hub-story
+          path: output/story.json
+          if-no-files-found: error
+
+
