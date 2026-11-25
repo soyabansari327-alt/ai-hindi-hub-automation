@@ -7,6 +7,7 @@ from pathlib import Path
 API_KEY = os.environ.get("GEMINI_API_KEY")
 
 MODEL = "gemini-3.1-flash-lite"
+
 URL = (
     f"https://generativelanguage.googleapis.com/v1beta/"
     f"models/{MODEL}:generateContent"
@@ -22,7 +23,12 @@ class StoryError(Exception):
     pass
 
 
+class PermanentGeminiError(StoryError):
+    pass
+
+
 def wait_before_retry(response, attempt):
+
     retry_after = response.headers.get("Retry-After")
 
     if retry_after and retry_after.isdigit():
@@ -35,12 +41,12 @@ def wait_before_retry(response, attempt):
 
 
 def extract_json(text):
+
     text = text.strip()
 
     if text.startswith("```"):
-        lines = text.splitlines()
         lines = [
-            line for line in lines
+            line for line in text.splitlines()
             if not line.strip().startswith("```")
         ]
         text = "\n".join(lines).strip()
@@ -55,6 +61,10 @@ def extract_json(text):
 
 
 def validate_story(story):
+
+    if not isinstance(story, dict):
+        raise StoryError("Story must be a JSON object")
+
     required = [
         "title",
         "genre",
@@ -66,6 +76,9 @@ def validate_story(story):
     for field in required:
         if field not in story:
             raise StoryError(f"Missing field: {field}")
+
+    if not isinstance(story["title"], str) or not story["title"].strip():
+        raise StoryError("Story title is empty")
 
     if not isinstance(story["characters"], list):
         raise StoryError("Characters must be a list")
@@ -80,6 +93,7 @@ def validate_story(story):
         raise StoryError("At least 3 scenes required")
 
     for character in story["characters"]:
+
         if not isinstance(character, dict):
             raise StoryError("Invalid character format")
 
@@ -87,14 +101,25 @@ def validate_story(story):
             raise StoryError("Character name/personality missing")
 
     for scene in story["scenes"]:
+
         if not isinstance(scene, dict):
             raise StoryError("Invalid scene format")
 
         if not scene.get("visual_description"):
             raise StoryError("Scene visual description missing")
 
-        if not scene.get("dialogue"):
-            raise StoryError("Scene dialogue missing")
+        dialogues = scene.get("dialogue")
+
+        if not isinstance(dialogues, list) or not dialogues:
+            raise StoryError("Scene dialogue must be a non-empty list")
+
+        for dialogue in dialogues:
+
+            if not isinstance(dialogue, dict):
+                raise StoryError("Invalid dialogue format")
+
+            if not dialogue.get("speaker") or not dialogue.get("text"):
+                raise StoryError("Dialogue speaker/text missing")
 
     if not isinstance(story["ending"], str) or not story["ending"].strip():
         raise StoryError("Story ending is empty")
@@ -173,7 +198,7 @@ Required JSON structure:
         "generationConfig": {
             "temperature": 0.8,
             "responseMimeType": "application/json",
-            "maxOutputTokens": 4096
+            "maxOutputTokens": 8192
         }
     }
 
@@ -189,6 +214,7 @@ Required JSON structure:
         print(f"Story generation attempt {attempt}/{MAX_ATTEMPTS}")
 
         try:
+
             response = requests.post(
                 URL,
                 headers=headers,
@@ -200,7 +226,7 @@ Required JSON structure:
 
                 last_error = (
                     f"Temporary Gemini HTTP error: "
-                    f"{response.status_code}"
+                    f"{response.status_code}: {response.text[:500]}"
                 )
 
                 if attempt < MAX_ATTEMPTS:
@@ -210,7 +236,8 @@ Required JSON structure:
                 break
 
             if response.status_code >= 400:
-                raise StoryError(
+
+                raise PermanentGeminiError(
                     f"Gemini HTTP {response.status_code}: "
                     f"{response.text[:1000]}"
                 )
@@ -225,9 +252,17 @@ Required JSON structure:
                     f"{result.get('promptFeedback', {})}"
                 )
 
-            parts = candidates[0].get(
-                "content", {}
-            ).get("parts", [])
+            candidate = candidates[0]
+
+            finish_reason = candidate.get("finishReason", "UNKNOWN")
+            print("Gemini finish reason:", finish_reason)
+
+            if finish_reason == "MAX_TOKENS":
+                raise StoryError(
+                    "Gemini output was truncated because token limit was reached"
+                )
+
+            parts = candidate.get("content", {}).get("parts", [])
 
             generated_text = "".join(
                 part.get("text", "")
@@ -238,6 +273,9 @@ Required JSON structure:
             story = validate_story(story)
 
             return story
+
+        except PermanentGeminiError:
+            raise
 
         except (
             requests.exceptions.Timeout,
@@ -282,6 +320,7 @@ def save_story(story):
     temporary_path = output_dir / "story.tmp"
 
     with open(temporary_path, "w", encoding="utf-8") as file:
+
         json.dump(
             story,
             file,
@@ -308,3 +347,4 @@ if __name__ == "__main__":
     )
 
     save_story(story)
+
