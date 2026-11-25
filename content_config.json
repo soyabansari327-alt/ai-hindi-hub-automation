@@ -1,0 +1,53 @@
+{
+  "channel_name": "AI Hindi Hub",
+  "language": "Hindi",
+  "budget": "zero",
+  "publishing": "public",
+  "categories": [
+    {
+      "id": "comedy",
+      "name": "Comedy Stories",
+      "enabled": true,
+      "series": ["Jignesh and Bablu"],
+      "recurring_characters": true
+    },
+    {
+      "id": "horror",
+      "name": "Horror and Mystery",
+      "enabled": true,
+      "recurring_characters": true
+    },
+    {
+      "id": "retro_animation",
+      "name": "1980s Inspired Retro Animation",
+      "enabled": true,
+      "original_characters_only": true
+    },
+    {
+      "id": "animation_history",
+      "name": "World Animation History",
+      "enabled": true,
+      "research_required": true
+    },
+    {
+      "id": "world_war",
+      "name": "World War Documentaries",
+      "enabled": true,
+      "research_required": true,
+      "fact_check_required": true
+    },
+    {
+      "id": "biography",
+      "name": "Historical Biographies",
+      "enabled": true,
+      "research_required": true,
+      "fact_check_required": true
+    },
+    {
+      "id": "emotional",
+      "name": "Emotional and Inspirational Stories",
+      "enabled": true,
+      "recurring_characters": true
+    }
+  ]
+}
