@@ -5,7 +5,6 @@ import requests
 from pathlib import Path
 
 API_KEY = os.environ.get("GEMINI_API_KEY")
-
 MODEL = "gemini-3.1-flash-lite"
 
 URL = (
@@ -15,8 +14,11 @@ URL = (
 
 MAX_ATTEMPTS = 5
 TIMEOUT = (20, 90)
-
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+ROOT_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = ROOT_DIR / "output"
+PLAN_FILE = OUTPUT_DIR / "content_plan.json"
 
 
 class StoryError(Exception):
@@ -27,17 +29,134 @@ class PermanentGeminiError(StoryError):
     pass
 
 
-def wait_before_retry(response, attempt):
+CATEGORY_INSTRUCTIONS = {
+    "comedy": """
+Create an entertaining original Hindi comedy story.
+Jignesh and Bablu must be recurring main characters.
+Introduce supporting characters when useful.
+Use natural conversational Hindi and funny situations.
+""",
+    "horror": """
+Create an original Hindi horror, mystery or thriller story.
+Build suspense gradually with an engaging opening.
+Use atmospheric visual descriptions and a powerful ending.
+Avoid unnecessary graphic violence.
+""",
+    "retro_animation": """
+Create an original story suitable for 1980s-inspired
+retro animation. Use original characters only.
+Describe vintage animation aesthetics, expressive
+movements, backgrounds and cinematic scenes.
+Never copy copyrighted cartoon characters.
+""",
+    "emotional": """
+Create an emotionally engaging original Hindi story.
+Use believable characters, meaningful conflicts,
+strong emotional development and a satisfying ending.
+""",
+}
 
-    retry_after = response.headers.get("Retry-After")
+RESEARCH_CATEGORIES = {
+    "world_war",
+    "biography",
+    "animation_history",
+}
 
-    if retry_after and retry_after.isdigit():
-        delay = min(int(retry_after), 60)
-    else:
-        delay = min(5 * (2 ** (attempt - 1)), 60)
 
-    print(f"Retrying after {delay} seconds...")
-    time.sleep(delay)
+def load_plan():
+    if not PLAN_FILE.exists():
+        raise StoryError(
+            "content_plan.json missing. Run content_planner.py first."
+        )
+
+    with PLAN_FILE.open("r", encoding="utf-8") as file:
+        plan = json.load(file)
+
+    category = plan.get("category")
+
+    if not isinstance(category, dict):
+        raise StoryError("Invalid category in content plan.")
+
+    category_id = category.get("id")
+
+    if not isinstance(category_id, str):
+        raise StoryError("Category ID missing from content plan.")
+
+    return plan, category_id
+
+
+def validate_story(story, category_id, episode):
+
+    if not isinstance(story, dict):
+        raise StoryError("Story must be a JSON object.")
+
+    required = [
+        "title", "genre", "episode",
+        "characters", "scenes", "ending"
+    ]
+
+    for field in required:
+        if field not in story:
+            raise StoryError(f"Missing field: {field}")
+
+    if not isinstance(story["title"], str) or not story["title"].strip():
+        raise StoryError("Story title is empty.")
+
+    if not isinstance(story["characters"], list):
+        raise StoryError("Characters must be a list.")
+
+    if len(story["characters"]) < 2:
+        raise StoryError("At least two characters required.")
+
+    if not isinstance(story["scenes"], list):
+        raise StoryError("Scenes must be a list.")
+
+    if not 5 <= len(story["scenes"]) <= 7:
+        raise StoryError("Story must contain 5 to 7 scenes.")
+
+    for character in story["characters"]:
+        if not isinstance(character, dict):
+            raise StoryError("Invalid character format.")
+
+        for field in ("name", "personality", "description"):
+            if not isinstance(character.get(field), str):
+                raise StoryError(f"Character {field} missing.")
+
+            if not character[field].strip():
+                raise StoryError(f"Character {field} is empty.")
+
+    for scene in story["scenes"]:
+        if not isinstance(scene, dict):
+            raise StoryError("Invalid scene format.")
+
+        for field in ("location", "visual_description", "narration"):
+            if not isinstance(scene.get(field), str):
+                raise StoryError(f"Scene {field} missing.")
+
+            if not scene[field].strip():
+                raise StoryError(f"Scene {field} is empty.")
+
+        dialogues = scene.get("dialogue")
+
+        if not isinstance(dialogues, list) or not dialogues:
+            raise StoryError("Scene dialogue must be non-empty.")
+
+        for dialogue in dialogues:
+            if not isinstance(dialogue, dict):
+                raise StoryError("Invalid dialogue format.")
+
+            if not dialogue.get("speaker") or not dialogue.get("text"):
+                raise StoryError("Dialogue speaker/text missing.")
+
+    if not isinstance(story["ending"], str) or not story["ending"].strip():
+        raise StoryError("Story ending is empty.")
+
+    if story.get("episode") != episode:
+        raise StoryError("Generated episode number does not match plan.")
+
+    story["genre"] = category_id
+
+    return story
 
 
 def extract_json(text):
@@ -55,117 +174,60 @@ def extract_json(text):
     end = text.rfind("}")
 
     if start == -1 or end == -1:
-        raise StoryError("No JSON object found in Gemini response")
+        raise StoryError("No JSON object found in Gemini response.")
 
     return json.loads(text[start:end + 1])
 
 
-def validate_story(story):
+def build_prompt(category_id, episode):
 
-    if not isinstance(story, dict):
-        raise StoryError("Story must be a JSON object")
+    if category_id in RESEARCH_CATEGORIES:
+        raise StoryError(
+            f"{category_id} requires a verified research and "
+            "fact-checking system. Generation is safely blocked."
+        )
 
-    required = [
-        "title",
-        "genre",
-        "characters",
-        "scenes",
-        "ending"
-    ]
+    instructions = CATEGORY_INSTRUCTIONS.get(category_id)
 
-    for field in required:
-        if field not in story:
-            raise StoryError(f"Missing field: {field}")
+    if not instructions:
+        raise StoryError(f"Unsupported category: {category_id}")
 
-    if not isinstance(story["title"], str) or not story["title"].strip():
-        raise StoryError("Story title is empty")
+    return f"""
+You are the lead writer of AI Hindi Hub.
 
-    if not isinstance(story["characters"], list):
-        raise StoryError("Characters must be a list")
+Create a completely original, engaging Hindi story.
 
-    if len(story["characters"]) < 2:
-        raise StoryError("At least 2 characters required")
-
-    if not isinstance(story["scenes"], list):
-        raise StoryError("Scenes must be a list")
-
-    if len(story["scenes"]) < 3:
-        raise StoryError("At least 3 scenes required")
-
-    for character in story["characters"]:
-
-        if not isinstance(character, dict):
-            raise StoryError("Invalid character format")
-
-        if not character.get("name") or not character.get("personality"):
-            raise StoryError("Character name/personality missing")
-
-    for scene in story["scenes"]:
-
-        if not isinstance(scene, dict):
-            raise StoryError("Invalid scene format")
-
-        if not scene.get("visual_description"):
-            raise StoryError("Scene visual description missing")
-
-        dialogues = scene.get("dialogue")
-
-        if not isinstance(dialogues, list) or not dialogues:
-            raise StoryError("Scene dialogue must be a non-empty list")
-
-        for dialogue in dialogues:
-
-            if not isinstance(dialogue, dict):
-                raise StoryError("Invalid dialogue format")
-
-            if not dialogue.get("speaker") or not dialogue.get("text"):
-                raise StoryError("Dialogue speaker/text missing")
-
-    if not isinstance(story["ending"], str) or not story["ending"].strip():
-        raise StoryError("Story ending is empty")
-
-    return story
-
-
-def generate_story(genre="comedy", episode=1):
-
-    if not API_KEY:
-        raise StoryError("GEMINI_API_KEY secret is missing")
-
-    prompt = f"""
-You are the lead writer of an original Hindi YouTube
-entertainment series called AI Hindi Hub.
-
-Create an original, engaging Hindi story.
-
-GENRE: {genre}
+CATEGORY: {category_id}
 EPISODE: {episode}
 
-IMPORTANT RULES:
+CATEGORY INSTRUCTIONS:
+{instructions}
 
-1. Write natural conversational Hindi.
-2. Use original characters with consistent personalities.
-3. Include at least 2 recurring characters.
-4. Make the opening hook interesting.
-5. Create 5 to 7 detailed scenes.
-6. Every scene must contain visual descriptions and dialogues.
-7. Dialogues must identify the speaker.
-8. Include emotion, entertainment and a satisfying ending.
-9. Avoid copyrighted characters and copied stories.
-10. Make the story suitable for voice-over and video production.
-11. Keep character names consistent throughout.
-12. Return valid JSON only. No Markdown.
+GENERAL RULES:
+1. Write natural Hindi, not excessive Hinglish.
+2. Use consistent original character personalities.
+3. Start with a strong opening hook.
+4. Create 5 to 7 detailed scenes.
+5. Every scene must have visual descriptions,
+   Hindi narration and at least 2 dialogues.
+6. Identify every dialogue speaker.
+7. Maintain continuity throughout the story.
+8. Make it suitable for voice-over and video production.
+9. Avoid copied stories and copyrighted characters.
+10. Give the ending an interesting next-episode hook.
 
-Required JSON structure:
+Return valid JSON only, without Markdown.
+
+Required structure:
 
 {{
-  "title": "Hindi story title",
-  "genre": "{genre}",
+  "title": "Hindi title",
+  "genre": "{category_id}",
   "episode": {episode},
   "characters": [
     {{
       "name": "Character name",
-      "personality": "Personality description",
+      "personality": "Personality",
       "description": "Visual appearance"
     }}
   ],
@@ -179,6 +241,10 @@ Required JSON structure:
         {{
           "speaker": "Character name",
           "text": "Hindi dialogue"
+        }},
+        {{
+          "speaker": "Character name",
+          "text": "Hindi dialogue"
         }}
       ]
     }}
@@ -187,12 +253,31 @@ Required JSON structure:
 }}
 """
 
+
+def wait_before_retry(response, attempt):
+
+    retry_after = response.headers.get("Retry-After")
+
+    if retry_after and retry_after.isdigit():
+        delay = min(int(retry_after), 60)
+    else:
+        delay = min(5 * (2 ** (attempt - 1)), 60)
+
+    print(f"Retrying after {delay} seconds...")
+    time.sleep(delay)
+
+
+def generate_story(category_id, episode):
+
+    if not API_KEY:
+        raise StoryError("GEMINI_API_KEY secret is missing.")
+
+    prompt = build_prompt(category_id, episode)
+
     payload = {
         "contents": [
             {
-                "parts": [
-                    {"text": prompt}
-                ]
+                "parts": [{"text": prompt}]
             }
         ],
         "generationConfig": {
@@ -211,10 +296,9 @@ Required JSON structure:
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
 
-        print(f"Story generation attempt {attempt}/{MAX_ATTEMPTS}")
+        print(f"Generation attempt {attempt}/{MAX_ATTEMPTS}")
 
         try:
-
             response = requests.post(
                 URL,
                 headers=headers,
@@ -223,7 +307,6 @@ Required JSON structure:
             )
 
             if response.status_code in RETRYABLE_STATUS:
-
                 last_error = (
                     f"Temporary Gemini HTTP error: "
                     f"{response.status_code}: {response.text[:500]}"
@@ -236,56 +319,44 @@ Required JSON structure:
                 break
 
             if response.status_code >= 400:
-
                 raise PermanentGeminiError(
                     f"Gemini HTTP {response.status_code}: "
                     f"{response.text[:1000]}"
                 )
 
             result = response.json()
-
             candidates = result.get("candidates", [])
 
             if not candidates:
                 raise StoryError(
-                    f"No Gemini candidates returned: "
+                    f"No Gemini candidates: "
                     f"{result.get('promptFeedback', {})}"
                 )
 
             candidate = candidates[0]
-
             finish_reason = candidate.get("finishReason", "UNKNOWN")
-            print("Gemini finish reason:", finish_reason)
+
+            print("Finish reason:", finish_reason)
 
             if finish_reason == "MAX_TOKENS":
-                raise StoryError(
-                    "Gemini output was truncated because token limit was reached"
-                )
+                raise StoryError("Gemini output was truncated.")
 
             parts = candidate.get("content", {}).get("parts", [])
 
             generated_text = "".join(
-                part.get("text", "")
-                for part in parts
+                part.get("text", "") for part in parts
             )
 
             story = extract_json(generated_text)
-            story = validate_story(story)
-
-            return story
+            return validate_story(story, category_id, episode)
 
         except PermanentGeminiError:
             raise
 
         except (
             requests.exceptions.Timeout,
-            requests.exceptions.ConnectionError
-        ) as error:
-
-            last_error = str(error)
-            print("Network problem:", last_error)
-
-        except (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.RequestException,
             json.JSONDecodeError,
             StoryError,
             KeyError,
@@ -293,12 +364,7 @@ Required JSON structure:
         ) as error:
 
             last_error = str(error)
-            print("Response validation problem:", last_error)
-
-        except requests.exceptions.RequestException as error:
-
-            last_error = str(error)
-            print("Request problem:", last_error)
+            print("Generation problem:", last_error)
 
         if attempt < MAX_ATTEMPTS:
             delay = min(5 * (2 ** (attempt - 1)), 60)
@@ -306,45 +372,47 @@ Required JSON structure:
             time.sleep(delay)
 
     raise StoryError(
-        f"Story generation failed after {MAX_ATTEMPTS} attempts. "
+        f"Generation failed after {MAX_ATTEMPTS} attempts. "
         f"Last error: {last_error}"
     )
 
 
 def save_story(story):
 
-    output_dir = Path("output")
-    output_dir.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    final_path = output_dir / "story.json"
-    temporary_path = output_dir / "story.tmp"
+    final_path = OUTPUT_DIR / "story.json"
+    temporary_path = OUTPUT_DIR / "story.tmp"
 
-    with open(temporary_path, "w", encoding="utf-8") as file:
-
-        json.dump(
-            story,
-            file,
-            ensure_ascii=False,
-            indent=2
-        )
+    with temporary_path.open("w", encoding="utf-8") as file:
+        json.dump(story, file, ensure_ascii=False, indent=2)
 
     temporary_path.replace(final_path)
 
-    print("SUCCESS: Valid Hindi story saved.")
+    print("SUCCESS: Story saved.")
     print("Title:", story["title"])
+    print("Genre:", story["genre"])
     print("Scenes:", len(story["scenes"]))
     print("Output:", final_path)
 
 
 if __name__ == "__main__":
 
-    genre = os.environ.get("STORY_GENRE", "comedy")
-    episode = int(os.environ.get("STORY_EPISODE", "1"))
+    try:
+        plan, category_id = load_plan()
 
-    story = generate_story(
-        genre=genre,
-        episode=episode
-    )
+        episode = int(
+            os.environ.get("STORY_EPISODE", plan.get("episode", 1))
+        )
 
-    save_story(story)
+        if episode < 1:
+            raise StoryError("Episode must be a positive number.")
 
+        print("Selected category:", category_id)
+
+        story = generate_story(category_id, episode)
+        save_story(story)
+
+    except Exception as error:
+        print(f"STORY GENERATOR ERROR: {error}")
+        raise SystemExit(1)
