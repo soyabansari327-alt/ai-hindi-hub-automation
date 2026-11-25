@@ -1,74 +1,116 @@
+
 import os
-import requests
 import time
+import requests
 
-API_KEY = os.environ["GEMINI_API_KEY"]
+API_KEY = os.environ.get("GEMINI_API_KEY")
 
-url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+MODEL = "gemini-3.1-flash-lite"
 
-headers = {
-    "Content-Type": "application/json",
-    "x-goog-api-key": API_KEY
-}
-
-data = {
-    "contents": [{
-        "parts": [{
-            "text": "Namaste! AI Hindi Hub connection test."
-        }]
-    }]
-}
+URL = (
+    f"https://generativelanguage.googleapis.com/v1beta/"
+    f"models/{MODEL}:generateContent"
+)
 
 MAX_ATTEMPTS = 3
+TIMEOUT = (15, 45)
 
-for attempt in range(1, MAX_ATTEMPTS + 1):
-    try:
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+def main():
+
+    if not API_KEY:
+        raise RuntimeError("GEMINI_API_KEY secret is missing")
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": API_KEY
+    }
+
+    data = {
+        "contents": [{
+            "parts": [{
+                "text": "Namaste! AI Hindi Hub connection test. Reply briefly in Hindi."
+            }]
+        }]
+    }
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+
         print(f"Gemini attempt {attempt}/{MAX_ATTEMPTS}")
 
-        response = requests.post(
-            url,
-            headers=headers,
-            json=data,
-            timeout=(15, 45)
-        )
+        try:
 
-        print("HTTP Status:", response.status_code)
+            response = requests.post(
+                URL,
+                headers=headers,
+                json=data,
+                timeout=TIMEOUT
+            )
 
-        if response.status_code in (429, 500, 502, 503, 504):
+            print("HTTP Status:", response.status_code)
 
-            if attempt == MAX_ATTEMPTS:
-                response.raise_for_status()
+            if response.status_code in RETRYABLE_STATUS:
 
-            retry_after = response.headers.get("Retry-After")
+                if attempt == MAX_ATTEMPTS:
+                    response.raise_for_status()
 
-            if retry_after and retry_after.isdigit():
-                wait = min(int(retry_after), 30)
-            else:
-                wait = 5 * attempt
+                retry_after = response.headers.get("Retry-After")
 
-            print(f"Temporary error. Retrying in {wait} seconds...")
-            time.sleep(wait)
-            continue
+                if retry_after and retry_after.isdigit():
+                    wait = min(int(retry_after), 30)
+                else:
+                    wait = 5 * attempt
 
-        response.raise_for_status()
+                print(f"Temporary error. Retrying in {wait} seconds...")
+                time.sleep(wait)
+                continue
 
-        print(response.text)
-        print("SUCCESS: Gemini API connected!")
-        break
+            response.raise_for_status()
 
-    except (
-        requests.exceptions.Timeout,
-        requests.exceptions.ConnectionError
-    ) as e:
+            result = response.json()
+            candidates = result.get("candidates", [])
 
-        if attempt == MAX_ATTEMPTS:
+            if not candidates:
+                raise RuntimeError(
+                    f"No Gemini response candidate returned: "
+                    f"{result.get('promptFeedback', {})}"
+                )
+
+            parts = candidates[0].get("content", {}).get("parts", [])
+
+            generated_text = "".join(
+                part.get("text", "")
+                for part in parts
+            )
+
+            if not generated_text.strip():
+                raise RuntimeError("Gemini returned an empty response")
+
+            print("Gemini reply:", generated_text)
+            print("SUCCESS: Gemini API connected!")
+            return
+
+        except requests.exceptions.HTTPError:
+            print("Permanent HTTP error. Check API configuration.")
             raise
 
-        wait = 5 * attempt
-        print("Network error:", str(e))
-        print(f"Retrying in {wait} seconds...")
-        time.sleep(wait)
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError
+        ) as error:
 
-    except requests.exceptions.HTTPError:
-        print("Permanent HTTP error. Check API configuration.")
-        raise
+            if attempt == MAX_ATTEMPTS:
+                raise
+
+            wait = 5 * attempt
+            print("Network error:", str(error))
+            print(f"Retrying in {wait} seconds...")
+            time.sleep(wait)
+
+    raise RuntimeError("Gemini connection test failed")
+
+
+if __name__ == "__main__":
+    main()
