@@ -40,6 +40,8 @@ jobs:
         run: python gemini_test.py
 
       - name: Create content plan
+        env:
+          CONTENT_CATEGORY: comedy
         run: python content_planner.py
 
       - name: Check category requirements
@@ -47,6 +49,7 @@ jobs:
         run: |
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
 
           plan = json.loads(
@@ -66,7 +69,7 @@ jobs:
           should_generate = category_id not in research_categories
 
           with open(
-              __import__("os").environ["GITHUB_OUTPUT"],
+              os.environ["GITHUB_OUTPUT"],
               "a",
               encoding="utf-8"
           ) as output:
