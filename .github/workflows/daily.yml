@@ -1,3 +1,4 @@
+
 name: AI Hindi Hub Daily Automation
 
 on:
@@ -5,8 +6,11 @@ on:
   schedule:
     - cron: '30 3 * * *'
 
+permissions:
+  contents: read
+
 jobs:
-  daily-run:
+  generate:
     runs-on: ubuntu-latest
 
     steps:
@@ -21,30 +25,76 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install requests
+          pip install -r requirements.txt
 
-      - name: Test YouTube OAuth Connection
+      - name: Test YouTube OAuth
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: python youtube_test.py
 
-      - name: Test Gemini API Connection
+      - name: Test Gemini connection
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python gemini_test.py
 
-      - name: Generate Hindi Story
+      - name: Create content plan
+        run: python content_planner.py
+
+      - name: Check category requirements
+        id: category_check
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          plan = json.loads(
+              Path("output/content_plan.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          category_id = plan["category"]["id"]
+
+          research_categories = {
+              "world_war",
+              "biography",
+              "animation_history"
+          }
+
+          should_generate = category_id not in research_categories
+
+          with open(
+              __import__("os").environ["GITHUB_OUTPUT"],
+              "a",
+              encoding="utf-8"
+          ) as output:
+              output.write(
+                  f"should_generate={str(should_generate).lower()}\n"
+              )
+
+          print("Selected category:", category_id)
+          print("Generate story:", should_generate)
+          PY
+
+      - name: Generate story
+        if: steps.category_check.outputs.should_generate == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          STORY_GENRE: comedy
           STORY_EPISODE: '1'
         run: python story_generator.py
 
-      - name: Save Generated Story
+      - name: Explain research category skip
+        if: steps.category_check.outputs.should_generate == 'false'
+        run: |
+          echo "Story generation skipped."
+          echo "This category requires a verified research system."
+
+      - name: Upload generated output
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-hindi-hub-story
-          path: output/story.json
-          if-no-files-found: error
+          name: ai-hindi-hub-output
+          path: output/*.json
+          if-no-files-found: warn
