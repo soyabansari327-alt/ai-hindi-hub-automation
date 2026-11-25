@@ -1,4 +1,6 @@
+
 name: AI Hindi Hub Daily Automation
+
 on:
   workflow_dispatch:
   schedule:
@@ -18,7 +20,9 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install requests
 
       - name: Test YouTube OAuth Connection
         env:
@@ -35,6 +39,8 @@ jobs:
       - name: Generate Hindi Story
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          STORY_GENRE: comedy
+          STORY_EPISODE: '1'
         run: python story_generator.py
 
       - name: Save Generated Story
@@ -43,5 +49,3 @@ jobs:
           name: ai-hindi-hub-story
           path: output/story.json
           if-no-files-found: error
-
-
