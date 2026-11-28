@@ -113,7 +113,7 @@ def initialize_characters(memory, config):
                 }
             )
 
-def get_character_context(category_id):k
+def get_character_context(category_id):
     memory = load_memory()
 
     category_characters = [
