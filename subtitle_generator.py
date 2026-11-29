@@ -4,7 +4,6 @@ import re
 import sys
 from pathlib import Path
 
-
 ROOT_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT_DIR / "output"
 
@@ -16,44 +15,46 @@ MAX_WORDS_PER_LINE = 8
 
 
 def extract_story_text(data):
-    """Extract spoken Hindi text from the generated story JSON."""
-
     if not isinstance(data, dict):
         raise ValueError("Story JSON must contain an object.")
 
     scenes = data.get("scenes")
 
     if not isinstance(scenes, list) or not scenes:
-        raise ValueError("Story JSON does not contain valid scenes.")
+        raise ValueError("Story JSON contains no valid scenes.")
 
     spoken_parts = []
 
     for index, scene in enumerate(scenes, start=1):
         if not isinstance(scene, dict):
-            raise ValueError(f"Scene {index} has an invalid format.")
+            raise ValueError(f"Scene {index} is invalid.")
 
         narration = scene.get("narration", "")
 
         if not isinstance(narration, str) or not narration.strip():
-            raise ValueError(f"Scene {index} has no valid narration.")
+            raise ValueError(f"Scene {index} narration is missing.")
 
         spoken_parts.append(narration.strip())
 
         dialogues = scene.get("dialogue", [])
 
         if not isinstance(dialogues, list):
-            raise ValueError(f"Scene {index} dialogues must be a list.")
+            raise ValueError("Dialogue must be a list.")
 
         for dialogue in dialogues:
             if not isinstance(dialogue, dict):
-                raise ValueError(f"Scene {index} has an invalid dialogue.")
+                raise ValueError("Invalid dialogue format.")
 
-            dialogue_text = dialogue.get("text", "")
+            text = dialogue.get("text", "")
+            speaker = dialogue.get("speaker", "")
 
-            if not isinstance(dialogue_text, str) or not dialogue_text.strip():
-                raise ValueError(f"Scene {index} contains empty dialogue.")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("Dialogue text is missing.")
 
-            spoken_parts.append(dialogue_text.strip())
+            if speaker:
+                spoken_parts.append(f"{speaker}: {text.strip()}")
+            else:
+                spoken_parts.append(text.strip())
 
     ending = data.get("ending", "")
 
@@ -66,19 +67,20 @@ def extract_story_text(data):
 def load_story(input_path):
     path = Path(input_path)
 
-    if not path.exists():
+    if not path.is_absolute():
+        path = ROOT_DIR / path
+
+    if not path.is_file():
         raise FileNotFoundError(f"Story file not found: {path}")
 
     if path.suffix.lower() == ".json":
         try:
             with path.open("r", encoding="utf-8") as file:
                 data = json.load(file)
-
         except json.JSONDecodeError as error:
-            raise ValueError(f"Invalid story JSON: {error}")
+            raise ValueError(f"Invalid JSON: {error}") from error
 
         text = extract_story_text(data)
-
     else:
         text = path.read_text(encoding="utf-8").strip()
 
@@ -116,13 +118,13 @@ def split_into_subtitles(text):
     for sentence in sentences:
         words = sentence.split()
 
-        if not words:
-            continue
-
         for index in range(0, len(words), MAX_WORDS_PER_LINE):
-            subtitles.append(
-                " ".join(words[index:index + MAX_WORDS_PER_LINE])
+            line = " ".join(
+                words[index:index + MAX_WORDS_PER_LINE]
             )
+
+            if line:
+                subtitles.append(line)
 
     return subtitles
 
@@ -133,12 +135,12 @@ def generate_subtitles(
     words_per_second=WORDS_PER_SECOND
 ):
     if words_per_second <= 0:
-        raise ValueError("Words per second must be greater than zero.")
+        raise ValueError("Words per second must be positive.")
 
     subtitle_lines = split_into_subtitles(text)
 
     if not subtitle_lines:
-        raise ValueError("No subtitle lines could be generated.")
+        raise ValueError("No subtitle lines generated.")
 
     srt_content = []
     current_time = 0.0
@@ -167,11 +169,13 @@ def generate_subtitles(
         current_time = end_time
 
     output = Path(output_path)
+
+    if not output.is_absolute():
+        output = ROOT_DIR / output
+
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    temporary_output = output.with_suffix(
-        output.suffix + ".tmp"
-    )
+    temporary_output = output.with_suffix(".srt.tmp")
 
     try:
         temporary_output.write_text(
@@ -200,21 +204,18 @@ def main():
 
     parser.add_argument(
         "--input",
-        default=str(DEFAULT_INPUT),
-        help="Input story JSON or TXT file"
+        default=str(DEFAULT_INPUT)
     )
 
     parser.add_argument(
         "--output",
-        default=str(DEFAULT_OUTPUT),
-        help="Output SRT file"
+        default=str(DEFAULT_OUTPUT)
     )
 
     parser.add_argument(
         "--speed",
         type=float,
-        default=WORDS_PER_SECOND,
-        help="Estimated narration words per second"
+        default=WORDS_PER_SECOND
     )
 
     args = parser.parse_args()
@@ -230,14 +231,11 @@ def main():
 
         print("SUCCESS: Subtitles generated.")
         print(f"Total subtitles: {result['total_subtitles']}")
-        print(
-            f"Estimated duration: "
-            f"{result['estimated_duration']} seconds"
-        )
+        print(f"Estimated duration: {result['estimated_duration']} seconds")
         print(f"Output: {result['output']}")
 
     except Exception as error:
-        print(f"ERROR: {error}")
+        print(f"SUBTITLE GENERATOR ERROR: {error}")
         sys.exit(1)
 
 
