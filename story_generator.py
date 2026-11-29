@@ -35,8 +35,22 @@ class PermanentGeminiError(StoryError):
 CATEGORY_INSTRUCTIONS = {
     "comedy": """
 Create original Hindi comedy stories.
-Jignesh and Bablu are mandatory recurring main characters.
-Keep their personalities and relationship consistent.
+
+MANDATORY MAIN CHARACTERS:
+1. Jignesh
+2. Bablu
+
+Their names MUST appear exactly as "Jignesh" and "Bablu"
+in the characters array.
+
+Do not translate, transliterate, rename or omit them.
+
+Both characters must actively participate in the story.
+Both must speak in the dialogues.
+
+Keep their personalities and relationship consistent
+across all episodes.
+
 Introduce new supporting characters when useful.
 Use natural conversational Hindi, funny situations,
 clever jokes and entertaining twists.
@@ -64,6 +78,7 @@ Use believable characters, meaningful conflicts,
 natural conversations and satisfying emotional endings.
 """,
 }
+
 
 RESEARCH_CATEGORIES = {
     "world_war",
@@ -198,10 +213,17 @@ def validate_story(story, category_id, episode):
             name.casefold() for name in character_names
         }
 
-        if not {"jignesh", "bablu"}.issubset(normalized_names):
+        required_names = {"jignesh", "bablu"}
+
+        missing_names = required_names - normalized_names
+
+        if missing_names:
             raise StoryError(
-                "Comedy stories must include Jignesh and Bablu."
+                "Comedy stories must include Jignesh and Bablu. "
+                f"Missing: {', '.join(sorted(missing_names))}"
             )
+
+    dialogue_speakers = set()
 
     for index, scene in enumerate(story["scenes"], start=1):
 
@@ -239,18 +261,34 @@ def validate_story(story, category_id, episode):
                 raise StoryError("Invalid dialogue format.")
 
             speaker = dialogue.get("speaker")
-            text = dialogue.get("text")
+            dialogue_text = dialogue.get("text")
 
             if not isinstance(speaker, str) or not speaker.strip():
                 raise StoryError("Dialogue speaker is missing.")
 
-            if not isinstance(text, str) or not text.strip():
+            if not isinstance(dialogue_text, str) or not dialogue_text.strip():
                 raise StoryError("Dialogue text is missing.")
 
-            if speaker.strip() not in character_names:
+            speaker = speaker.strip()
+
+            if speaker not in character_names:
                 raise StoryError(
                     f"Unknown dialogue speaker: {speaker}"
                 )
+
+            dialogue_speakers.add(speaker.casefold())
+
+    if category_id == "comedy":
+
+        required_speakers = {"jignesh", "bablu"}
+
+        missing_speakers = required_speakers - dialogue_speakers
+
+        if missing_speakers:
+            raise StoryError(
+                "Both Jignesh and Bablu must speak in the story. "
+                f"Missing speakers: {', '.join(sorted(missing_speakers))}"
+            )
 
     if not isinstance(story["ending"], str):
         raise StoryError("Invalid story ending.")
@@ -281,21 +319,57 @@ def build_prompt(category_id, episode):
             f"Unsupported category: {category_id}"
         )
 
+    comedy_rules = ""
+
+    if category_id == "comedy":
+
+        comedy_rules = """
+CRITICAL COMEDY REQUIREMENTS:
+
+The characters array MUST contain these two exact objects:
+
+{
+  "name": "Jignesh",
+  "personality": "Funny, clever and expressive",
+  "description": "Original consistent visual appearance"
+}
+
+{
+  "name": "Bablu",
+  "personality": "Funny, innocent and entertaining",
+  "description": "Original consistent visual appearance"
+}
+
+Both must be included before any other supporting characters.
+
+IMPORTANT:
+- Use exact English spellings Jignesh and Bablu.
+- Both must appear in the actual scenes.
+- Both must speak at least one dialogue.
+- Use their exact names as dialogue speakers.
+- Do not use Hindi transliteration in the name field.
+- Never replace either character with another character.
+"""
+
     return f"""
 You are the professional lead writer of AI Hindi Hub.
 
 Create a completely original, engaging Hindi story.
 
+CHANNEL: AI Hindi Hub
 CATEGORY: {category_id}
 EPISODE: {episode}
 
 CATEGORY INSTRUCTIONS:
+
 {instructions}
+
+{comedy_rules}
 
 STORY RULES:
 
 1. Write natural Hindi in Devanagari script.
-2. Create original stories and original characters.
+2. Create original stories and supporting characters.
 3. Keep character names and personalities consistent.
 4. Start with a powerful opening hook.
 5. Create exactly 5 to 7 detailed scenes.
@@ -349,6 +423,9 @@ REQUIRED JSON STRUCTURE:
   ],
   "ending": "Story ending and next episode hook"
 }}
+
+Remember: Follow every category-specific requirement.
+Return the complete JSON, not a shortened example.
 """
 
 
@@ -383,7 +460,7 @@ def generate_story(category_id, episode):
             }
         ],
         "generationConfig": {
-            "temperature": 0.8,
+            "temperature": 0.7,
             "responseMimeType": "application/json",
             "maxOutputTokens": MAX_OUTPUT_TOKENS,
         },
@@ -478,11 +555,13 @@ def generate_story(category_id, episode):
 
             story = extract_json(generated_text)
 
-            return validate_story(
+            validated_story = validate_story(
                 story,
                 category_id,
                 episode,
             )
+
+            return validated_story
 
         except PermanentGeminiError:
             raise
@@ -495,6 +574,36 @@ def generate_story(category_id, episode):
 
             last_error = str(error)
 
+            # IMPORTANT:
+            # Send validation feedback in the NEXT API request.
+            if attempt < MAX_ATTEMPTS:
+
+                prompt += f"""
+
+PREVIOUS ATTEMPT FAILED VALIDATION.
+
+EXACT ERROR:
+{last_error}
+
+MANDATORY CORRECTION:
+Correct the exact error described above.
+Return a completely new, complete and valid JSON story.
+
+For comedy:
+- Include exact character names "Jignesh" and "Bablu".
+- Both must appear in the characters array.
+- Both must speak in scene dialogues.
+- Use exact names as dialogue speakers.
+- Do not omit either character.
+
+Do not return an explanation.
+Return valid JSON only.
+"""
+
+                payload["contents"][0]["parts"][0]["text"] = prompt
+
+                print("Updated correction instructions added to next request.")
+
         except (KeyError, TypeError, ValueError) as error:
 
             last_error = f"Response processing error: {error}"
@@ -502,7 +611,9 @@ def generate_story(category_id, episode):
         print("Generation problem:", last_error)
 
         if attempt < MAX_ATTEMPTS:
+
             delay = min(5 * (2 ** (attempt - 1)), 60)
+
             print(f"Retrying in {delay} seconds.")
             time.sleep(delay)
 
