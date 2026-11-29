@@ -1,10 +1,41 @@
 
-name: AI Hindi Hub Daily Automation
+name: AI Hindi Hub Complete Automation
 
 on:
   workflow_dispatch:
+    inputs:
+      category:
+        description: "Select video category"
+        required: true
+        type: choice
+        options:
+          - comedy
+          - horror
+          - retro_animation
+          - emotional
+        default: comedy
+
+      upload_to_youtube:
+        description: "Upload video to YouTube?"
+        required: true
+        type: choice
+        options:
+          - "false"
+          - "true"
+        default: "false"
+
+      privacy_status:
+        description: "YouTube video visibility"
+        required: true
+        type: choice
+        options:
+          - unlisted
+          - private
+          - public
+        default: unlisted
+
   schedule:
-    - cron: '30 3 * * *'
+    - cron: "30 3 * * *"
 
 permissions:
   contents: read
@@ -12,6 +43,18 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+
+      CONTENT_CATEGORY: ${{ github.event.inputs.category || 'comedy' }}
+      STORY_EPISODE: "1"
+      UPLOAD_TO_YOUTUBE: ${{ github.event.inputs.upload_to_youtube || 'false' }}
+      YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'unlisted' }}
 
     steps:
       - name: Checkout repository
@@ -20,84 +63,48 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Test YouTube OAuth
-        env:
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-        run: python youtube_test.py
-
-      - name: Test Gemini connection
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python gemini_test.py
-
-      - name: Create content plan
-        env:
-          CONTENT_CATEGORY: comedy
-        run: python content_planner.py
-
-      - name: Check category requirements
-        id: category_check
+      - name: Check required secrets
         run: |
           python - <<'PY'
-          import json
           import os
-          from pathlib import Path
+          required = ["GEMINI_API_KEY"]
+          missing = [key for key in required if not os.getenv(key)]
+          if missing:
+              raise SystemExit("Missing required secrets: " + ", ".join(missing))
 
-          plan = json.loads(
-              Path("output/content_plan.json").read_text(
-                  encoding="utf-8"
-              )
-          )
+          if os.getenv("UPLOAD_TO_YOUTUBE", "false").lower() == "true":
+              youtube = [
+                  "YOUTUBE_CLIENT_ID",
+                  "YOUTUBE_CLIENT_SECRET",
+                  "YOUTUBE_REFRESH_TOKEN"
+              ]
+              missing = [key for key in youtube if not os.getenv(key)]
+              if missing:
+                  raise SystemExit("Missing YouTube secrets: " + ", ".join(missing))
 
-          category_id = plan["category"]["id"]
-
-          research_categories = {
-              "world_war",
-              "biography",
-              "animation_history"
-          }
-
-          should_generate = category_id not in research_categories
-
-          with open(
-              os.environ["GITHUB_OUTPUT"],
-              "a",
-              encoding="utf-8"
-          ) as output:
-              output.write(
-                  f"should_generate={str(should_generate).lower()}\n"
-              )
-
-          print("Selected category:", category_id)
-          print("Generate story:", should_generate)
+          print("Required secrets check passed.")
           PY
 
-      - name: Generate story
-        if: steps.category_check.outputs.should_generate == 'true'
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          STORY_EPISODE: '1'
-        run: python story_generator.py
+      - name: Run complete video pipeline
+        run: python pipeline.py
 
-      - name: Explain research category skip
-        if: steps.category_check.outputs.should_generate == 'false'
-        run: |
-          echo "Story generation skipped."
-          echo "This category requires a verified research system."
-
-      - name: Upload generated output
+      - name: Upload generated files as artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-hindi-hub-output
-          path: output/*.json
+          name: ai-hindi-hub-video-output
+          path: output/
           if-no-files-found: warn
+          retention-days: 7
