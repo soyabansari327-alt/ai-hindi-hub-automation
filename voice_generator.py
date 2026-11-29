@@ -1,6 +1,6 @@
-
-import asyncio
 import argparse
+import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -9,23 +9,111 @@ try:
     import edge_tts
 except ImportError:
     print("ERROR: edge-tts is not installed.")
-    print("Install it using: pip install edge-tts")
+    print("Install using: pip install edge-tts")
     sys.exit(1)
 
-
+ROOT_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = ROOT_DIR / "output"
+DEFAULT_INPUT = OUTPUT_DIR / "story.json"
+DEFAULT_OUTPUT = OUTPUT_DIR / "voice.mp3"
 DEFAULT_VOICE = "hi-IN-SwaraNeural"
 
 
-async def generate_voice_async(
-    text: str,
-    output_path: str = "output/voice.mp3",
-    voice: str = DEFAULT_VOICE
-) -> str:
+def extract_story_text(data):
+    if not isinstance(data, dict):
+        raise ValueError("Story JSON must contain an object.")
 
-    if not text or not text.strip():
+    scenes = data.get("scenes")
+
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("Story JSON does not contain valid scenes.")
+
+    spoken_parts = []
+
+    for index, scene in enumerate(scenes, start=1):
+        if not isinstance(scene, dict):
+            raise ValueError(f"Scene {index} has invalid format.")
+
+        narration = scene.get("narration", "")
+
+        if not isinstance(narration, str) or not narration.strip():
+            raise ValueError(f"Scene {index} narration is missing.")
+
+        spoken_parts.append(narration.strip())
+
+        dialogues = scene.get("dialogue", [])
+
+        if not isinstance(dialogues, list):
+            raise ValueError(f"Scene {index} dialogue must be a list.")
+
+        for dialogue in dialogues:
+            if not isinstance(dialogue, dict):
+                raise ValueError("Invalid dialogue format.")
+
+            text = dialogue.get("text", "")
+
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("Dialogue text is missing.")
+
+            speaker = dialogue.get("speaker", "")
+
+            if speaker:
+                spoken_parts.append(f"{speaker}: {text.strip()}")
+            else:
+                spoken_parts.append(text.strip())
+
+    ending = data.get("ending", "")
+
+    if isinstance(ending, str) and ending.strip():
+        spoken_parts.append(ending.strip())
+
+    result = "\n".join(spoken_parts).strip()
+
+    if not result:
+        raise ValueError("No spoken text found.")
+
+    return result
+
+
+def load_story_text(input_path):
+    path = Path(input_path)
+
+    if not path.is_absolute():
+        path = ROOT_DIR / path
+
+    if not path.is_file():
+        raise FileNotFoundError(f"Story file not found: {path}")
+
+    if path.suffix.lower() == ".json":
+        try:
+            with path.open("r", encoding="utf-8") as file:
+                data = json.load(file)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid story JSON: {error}") from error
+
+        return extract_story_text(data)
+
+    text = path.read_text(encoding="utf-8").strip()
+
+    if not text:
+        raise ValueError("Story text is empty.")
+
+    return text
+
+
+async def generate_voice_async(
+    text,
+    output_path=DEFAULT_OUTPUT,
+    voice=DEFAULT_VOICE
+):
+    if not isinstance(text, str) or not text.strip():
         raise ValueError("Story text cannot be empty.")
 
     output = Path(output_path)
+
+    if not output.is_absolute():
+        output = ROOT_DIR / output
+
     output.parent.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -36,7 +124,7 @@ async def generate_voice_async(
 
         await communicator.save(str(output))
 
-        if not output.exists() or output.stat().st_size == 0:
+        if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError("Voice file was not generated.")
 
         return str(output)
@@ -51,11 +139,10 @@ async def generate_voice_async(
 
 
 def generate_voice(
-    text: str,
-    output_path: str = "output/voice.mp3",
-    voice: str = DEFAULT_VOICE
-) -> str:
-
+    text,
+    output_path=DEFAULT_OUTPUT,
+    voice=DEFAULT_VOICE
+):
     return asyncio.run(
         generate_voice_async(text, output_path, voice)
     )
@@ -67,14 +154,20 @@ def main():
     )
 
     parser.add_argument(
+        "--input",
+        default=str(DEFAULT_INPUT),
+        help="Input story JSON or TXT file"
+    )
+
+    parser.add_argument(
         "--text",
         default=os.getenv("STORY_TEXT"),
-        help="Text to convert into speech"
+        help="Optional text override"
     )
 
     parser.add_argument(
         "--output",
-        default="output/voice.mp3",
+        default=str(DEFAULT_OUTPUT),
         help="Output MP3 file path"
     )
 
@@ -86,14 +179,15 @@ def main():
 
     args = parser.parse_args()
 
-    if not args.text:
-        parser.error(
-            "Provide --text or set STORY_TEXT environment variable."
+    try:
+        text = (
+            args.text
+            if args.text
+            else load_story_text(args.input)
         )
 
-    try:
         result = generate_voice(
-            args.text,
+            text,
             args.output,
             args.voice
         )
@@ -101,7 +195,10 @@ def main():
         print(f"SUCCESS: Voice generated at {result}")
 
     except Exception as error:
-        print(f"ERROR: {error}")
+        print(
+            f"VOICE GENERATOR ERROR: {error}",
+            file=sys.stderr
+        )
         sys.exit(1)
 
 
