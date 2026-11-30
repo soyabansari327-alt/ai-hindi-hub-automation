@@ -1,0 +1,12 @@
+{
+  "instructions": "List every music, sound effect, voice, image, video clip, font, and other asset used in the published video. Never mark an item cleared without checking its actual license and permitted YouTube/commercial use.",
+  "assets": [],
+  "human_review": {
+    "originality_confirmed": false,
+    "advertiser_friendly_checked": false,
+    "community_guidelines_checked": false,
+    "ai_disclosure_checked": false,
+    "metadata_accurate": false,
+    "approved": false
+  }
+}
