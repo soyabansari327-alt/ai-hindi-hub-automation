@@ -1,4 +1,3 @@
-
 name: AI Hindi Hub Complete Automation
 
 on:
@@ -51,7 +50,7 @@ jobs:
       YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
       YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
 
-      CONTENT_CATEGORY: ${{ github.event.inputs.category || 'comedy' }}
+      CONTENT_CATEGORY: ${{ github.event.inputs.category || '' }}
       STORY_EPISODE: "1"
       UPLOAD_TO_YOUTUBE: ${{ github.event.inputs.upload_to_youtube || 'false' }}
       YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'unlisted' }}
@@ -79,10 +78,14 @@ jobs:
         run: |
           python - <<'PY'
           import os
+
           required = ["GEMINI_API_KEY"]
           missing = [key for key in required if not os.getenv(key)]
+
           if missing:
-              raise SystemExit("Missing required secrets: " + ", ".join(missing))
+              raise SystemExit(
+                  "Missing required secrets: " + ", ".join(missing)
+              )
 
           if os.getenv("UPLOAD_TO_YOUTUBE", "false").lower() == "true":
               youtube = [
@@ -90,9 +93,15 @@ jobs:
                   "YOUTUBE_CLIENT_SECRET",
                   "YOUTUBE_REFRESH_TOKEN"
               ]
-              missing = [key for key in youtube if not os.getenv(key)]
+
+              missing = [
+                  key for key in youtube if not os.getenv(key)
+              ]
+
               if missing:
-                  raise SystemExit("Missing YouTube secrets: " + ", ".join(missing))
+                  raise SystemExit(
+                      "Missing YouTube secrets: " + ", ".join(missing)
+                  )
 
           print("Required secrets check passed.")
           PY
