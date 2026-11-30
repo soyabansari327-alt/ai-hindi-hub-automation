@@ -1,3 +1,4 @@
+
 name: AI Hindi Hub Complete Automation
 
 on:
@@ -13,7 +14,6 @@ on:
           - retro_animation
           - emotional
         default: comedy
-
       upload_to_youtube:
         description: "Upload video to YouTube?"
         required: true
@@ -22,7 +22,14 @@ on:
           - "false"
           - "true"
         default: "false"
-
+      policy_approved:
+        description: "Human copyright and YouTube policy review completed?"
+        required: true
+        type: choice
+        options:
+          - "false"
+          - "true"
+        default: "false"
       privacy_status:
         description: "YouTube video visibility"
         required: true
@@ -43,16 +50,15 @@ jobs:
   generate:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
       YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
       YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-
       CONTENT_CATEGORY: ${{ github.event.inputs.category || '' }}
       STORY_EPISODE: "1"
       UPLOAD_TO_YOUTUBE: ${{ github.event.inputs.upload_to_youtube || 'false' }}
+      YOUTUBE_POLICY_APPROVED: ${{ github.event.inputs.policy_approved || 'false' }}
       YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'unlisted' }}
 
     steps:
@@ -78,31 +84,15 @@ jobs:
         run: |
           python - <<'PY'
           import os
-
           required = ["GEMINI_API_KEY"]
           missing = [key for key in required if not os.getenv(key)]
-
           if missing:
-              raise SystemExit(
-                  "Missing required secrets: " + ", ".join(missing)
-              )
-
+              raise SystemExit("Missing required secrets: " + ", ".join(missing))
           if os.getenv("UPLOAD_TO_YOUTUBE", "false").lower() == "true":
-              youtube = [
-                  "YOUTUBE_CLIENT_ID",
-                  "YOUTUBE_CLIENT_SECRET",
-                  "YOUTUBE_REFRESH_TOKEN"
-              ]
-
-              missing = [
-                  key for key in youtube if not os.getenv(key)
-              ]
-
+              youtube = ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"]
+              missing = [key for key in youtube if not os.getenv(key)]
               if missing:
-                  raise SystemExit(
-                      "Missing YouTube secrets: " + ", ".join(missing)
-                  )
-
+                  raise SystemExit("Missing YouTube secrets: " + ", ".join(missing))
           print("Required secrets check passed.")
           PY
 
