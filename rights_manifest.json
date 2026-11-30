@@ -1,6 +1,31 @@
 {
-  "instructions": "List every music, sound effect, voice, image, video clip, font, and other asset used in the published video. Never mark an item cleared without checking its actual license and permitted YouTube/commercial use.",
-  "assets": [],
+  "instructions": "List every music, sound effect, voice, image, video clip, font, and other asset used. Never mark an asset cleared without verifying its actual license and permitted YouTube/commercial use.",
+  "assets": [
+    {
+      "type": "sound",
+      "name": "Background music and sound effects",
+      "source": "To be identified",
+      "license": "Unverified",
+      "commercial_use_allowed": false,
+      "proof": ""
+    },
+    {
+      "type": "voice",
+      "name": "AI narration",
+      "source": "AI voice generator",
+      "license": "Verify provider terms",
+      "commercial_use_allowed": false,
+      "proof": ""
+    },
+    {
+      "type": "visuals",
+      "name": "Generated scene images",
+      "source": "Project visual generation pipeline",
+      "license": "Verify generation provider terms",
+      "commercial_use_allowed": false,
+      "proof": ""
+    }
+  ],
   "human_review": {
     "originality_confirmed": false,
     "advertiser_friendly_checked": false,
