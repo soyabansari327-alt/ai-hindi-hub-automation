@@ -6,9 +6,10 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+
 PLAN = ROOT / "output" / "visual_plan.json"
-AUDIO = ROOT / "output" / "voice.mp3"
-SUBTITLES = ROOT / "output" / "subtitles.srt"
+AUDIO = ROOT / "output" / "shorts_voice.mp3"
+SUBTITLES = ROOT / "output" / "shorts_subtitles.srt"
 OUTPUT = ROOT / "output" / "shorts_video.mp4"
 
 MAX_DURATION = 58.0
@@ -26,25 +27,28 @@ def load_scenes():
     data = json.loads(PLAN.read_text(encoding="utf-8"))
     scenes = data.get("scenes", [])
 
-    if not scenes:
+    if not isinstance(scenes, list) or not scenes:
         raise ValueError("No scenes found in visual_plan.json")
 
     selected = []
     remaining = MAX_DURATION
 
     for index, scene in enumerate(scenes, start=1):
+        if not isinstance(scene, dict):
+            raise ValueError(f"Invalid scene format at scene {index}")
+
         image_value = scene.get("shorts_image_path")
 
         if not image_value:
             raise ValueError(
-                f"Scene {index} has no shorts_image_path. "
-                "Run scene_image_generator.py first."
+                f"Scene {index} has no shorts_image_path."
             )
 
         image = ROOT / image_value
+
         if not image.is_file():
             raise FileNotFoundError(
-                f"Vertical Shorts image missing for scene {index}: {image}"
+                f"Vertical Shorts image missing: {image}"
             )
 
         try:
@@ -154,10 +158,12 @@ def main():
     if not OUTPUT.is_file() or OUTPUT.stat().st_size == 0:
         raise RuntimeError("Shorts output was not created correctly.")
 
-    print("SUCCESS: Vertical Shorts video created.")
+    print("SUCCESS: Separate vertical Shorts video created.")
     print("Format: 1080x1920 (9:16)")
     print(f"Scenes used: {len(selected)}")
     print(f"Duration limit: {MAX_DURATION} seconds")
+    print(f"Audio: {AUDIO.name}")
+    print(f"Subtitles: {SUBTITLES.name}")
     print(f"Output: {OUTPUT}")
     print(f"File size: {OUTPUT.stat().st_size} bytes")
 
