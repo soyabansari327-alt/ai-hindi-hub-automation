@@ -1,3 +1,4 @@
+
 import os
 import subprocess
 import sys
@@ -5,17 +6,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
+
 def run(script, *args):
     script_path = ROOT / script
+
     if not script_path.is_file():
-        raise FileNotFoundError(f"Required script missing: {script_path}")
+        raise FileNotFoundError(
+            f"Required script missing: {script_path}"
+        )
+
     command = [sys.executable, str(script_path), *args]
-    print("\\n==>", " ".join(command), flush=True)
+
+    print("\n==>", " ".join(command), flush=True)
+
     subprocess.run(command, cwd=ROOT, check=True)
 
+
 def main():
-    # Extract the original nested skill ZIPs while preserving their relative folders.
+    # Extract the original YouTube Agent skill archives.
     run("install_yt_agent_skills.py")
+
+    # Load all 11 YouTube Agent skills.
+    run("yt_agent_orchestrator.py")
 
     run("content_planner.py")
     run("story_generator.py")
@@ -28,17 +40,35 @@ def main():
     run("video_editor.py")
     run("shorts_video_editor.py")
 
-    # Always create a report. Upload mode additionally blocks on all unresolved items.
-    upload = os.getenv("UPLOAD_TO_YOUTUBE", "false").lower() == "true"
+    # Upload remains disabled by default.
+    upload = os.getenv(
+        "UPLOAD_TO_YOUTUBE", "false"
+    ).lower() == "true"
+
     if upload:
         run("policy_guard.py", "--for-upload")
-        privacy = os.getenv("YOUTUBE_PRIVACY_STATUS", "unlisted").lower()
-        if privacy not in {"private", "unlisted", "public"}:
-            raise ValueError("YOUTUBE_PRIVACY_STATUS must be private, unlisted or public")
+
+        privacy = os.getenv(
+            "YOUTUBE_PRIVACY_STATUS", "unlisted"
+        ).lower()
+
+        if privacy not in {
+            "private", "unlisted", "public"
+        }:
+            raise ValueError(
+                "YOUTUBE_PRIVACY_STATUS must be private, unlisted or public"
+            )
+
         run("youtube_uploader.py", "--privacy", privacy)
+
     else:
         run("policy_guard.py")
-        print("\\nVideo and Shorts created. YouTube upload skipped (safe default).")
+
+        print(
+            "\nVideo and Shorts created. "
+            "YouTube upload skipped (safe default)."
+        )
+
 
 if __name__ == "__main__":
     main()
