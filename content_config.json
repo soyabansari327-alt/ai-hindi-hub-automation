@@ -1,3 +1,4 @@
+
 {
   "channel_name": "AI Hindi Hub",
   "language": "Hindi",
@@ -26,20 +27,20 @@
     {
       "id": "animation_history",
       "name": "World Animation History",
-      "enabled": true,
+      "enabled": false,
       "research_required": true
     },
     {
       "id": "world_war",
       "name": "World War Documentaries",
-      "enabled": true,
+      "enabled": false,
       "research_required": true,
       "fact_check_required": true
     },
     {
       "id": "biography",
       "name": "Historical Biographies",
-      "enabled": true,
+      "enabled": false,
       "research_required": true,
       "fact_check_required": true
     },
