@@ -23,12 +23,10 @@ def run(script, *args):
 
 
 def main():
-    # Extract the original YouTube Agent skill archives.
     run("install_yt_agent_skills.py")
-
-    # Load all 11 YouTube Agent skills.
     run("yt_agent_orchestrator.py")
 
+    # Long-form video production
     run("content_planner.py")
     run("story_generator.py")
     run("voice_generator.py")
@@ -36,11 +34,23 @@ def main():
     run("visual_generator.py")
     run("scene_image_generator.py")
     run("metadata_generator.py")
-
     run("video_editor.py")
+
+    # Separate Shorts production
+    run("shorts_content_generator.py")
+    run(
+        "voice_generator.py",
+        "--input", "output/shorts_script.txt",
+        "--output", "output/shorts_voice.mp3"
+    )
+    run(
+        "subtitle_generator.py",
+        "--input", "output/shorts_script.txt",
+        "--output", "output/shorts_subtitles.srt"
+    )
     run("shorts_video_editor.py")
 
-    # Upload remains disabled by default.
+    # YouTube upload remains disabled by default.
     upload = os.getenv(
         "UPLOAD_TO_YOUTUBE", "false"
     ).lower() == "true"
@@ -63,9 +73,8 @@ def main():
 
     else:
         run("policy_guard.py")
-
         print(
-            "\nVideo and Shorts created. "
+            "\nLong-form video and separate Shorts created. "
             "YouTube upload skipped (safe default)."
         )
 
