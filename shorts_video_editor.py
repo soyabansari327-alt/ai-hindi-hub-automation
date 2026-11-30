@@ -1,4 +1,3 @@
-
 import json
 import shutil
 import subprocess
@@ -13,13 +12,38 @@ SUBTITLES = ROOT / "output" / "shorts_subtitles.srt"
 OUTPUT = ROOT / "output" / "shorts_video.mp4"
 
 MAX_DURATION = 58.0
+MAX_SCENES = 3
 
 
 def escape_concat_path(path):
     return str(path).replace("'", "'\\''")
 
 
-def load_scenes():
+def get_audio_duration():
+    command = [
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(AUDIO)
+    ]
+
+    result = subprocess.run(
+        command,
+        check=True,
+        capture_output=True,
+        text=True
+    )
+
+    duration = float(result.stdout.strip())
+
+    if duration <= 0:
+        raise ValueError("Shorts audio duration is invalid.")
+
+    return min(duration, MAX_DURATION)
+
+
+def load_scenes(target_duration):
     for path in (PLAN, AUDIO, SUBTITLES):
         if not path.is_file():
             raise FileNotFoundError(f"Required file missing: {path}")
@@ -31,9 +55,9 @@ def load_scenes():
         raise ValueError("No scenes found in visual_plan.json")
 
     selected = []
-    remaining = MAX_DURATION
+    original_total = 0.0
 
-    for index, scene in enumerate(scenes, start=1):
+    for index, scene in enumerate(scenes[:MAX_SCENES], start=1):
         if not isinstance(scene, dict):
             raise ValueError(f"Invalid scene format at scene {index}")
 
@@ -63,14 +87,19 @@ def load_scenes():
                 f"Scene {index} duration must be greater than zero."
             )
 
-        duration = min(duration, remaining)
         selected.append((image.resolve(), duration))
-        remaining -= duration
+        original_total += duration
 
-        if remaining <= 0:
-            break
+    if not selected:
+        raise ValueError("No valid Shorts scenes selected.")
 
-    return selected
+    # Extend or shorten scene display times to match Shorts audio.
+    scale = target_duration / original_total
+
+    return [
+        (image, duration * scale)
+        for image, duration in selected
+    ]
 
 
 def create_concat_file(selected, concat_path):
@@ -90,13 +119,14 @@ def create_concat_file(selected, concat_path):
 
 
 def main():
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("FFmpeg is missing or unavailable in PATH.")
+    for executable in ("ffmpeg", "ffprobe"):
+        if not shutil.which(executable):
+            raise RuntimeError(
+                f"{executable} is missing or unavailable in PATH."
+            )
 
-    selected = load_scenes()
-
-    if not selected:
-        raise ValueError("No valid Shorts scenes were selected.")
+    audio_duration = get_audio_duration()
+    selected = load_scenes(audio_duration)
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
@@ -127,7 +157,7 @@ def main():
             "-safe", "0",
             "-i", str(concat_file),
             "-i", str(AUDIO.resolve()),
-            "-t", str(MAX_DURATION),
+            "-t", str(audio_duration),
             "-vf", video_filter,
             "-map", "0:v:0",
             "-map", "1:a:0",
@@ -158,12 +188,10 @@ def main():
     if not OUTPUT.is_file() or OUTPUT.stat().st_size == 0:
         raise RuntimeError("Shorts output was not created correctly.")
 
-    print("SUCCESS: Separate vertical Shorts video created.")
+    print("SUCCESS: Shorts video created.")
     print("Format: 1080x1920 (9:16)")
     print(f"Scenes used: {len(selected)}")
-    print(f"Duration limit: {MAX_DURATION} seconds")
-    print(f"Audio: {AUDIO.name}")
-    print(f"Subtitles: {SUBTITLES.name}")
+    print(f"Audio duration: {audio_duration:.2f} seconds")
     print(f"Output: {OUTPUT}")
     print(f"File size: {OUTPUT.stat().st_size} bytes")
 
