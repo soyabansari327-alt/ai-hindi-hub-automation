@@ -1,8 +1,11 @@
+
 import os
 import json
 import time
 import requests
 from pathlib import Path
+
+from yt_agent_prompt import get_agent_instructions
 
 API_KEY = os.environ.get("GEMINI_API_KEY")
 MODEL = "gemini-3.1-flash-lite"
@@ -450,6 +453,8 @@ def generate_story(category_id, episode):
         raise StoryError("GEMINI_API_KEY secret is missing.")
 
     prompt = build_prompt(category_id, episode)
+    prompt += "\n\nYOUTUBE AGENT STORY SKILL INSTRUCTIONS:\n"
+    prompt += get_agent_instructions("story")
 
     payload = {
         "contents": [
