@@ -2,6 +2,7 @@
 import os
 import json
 import time
+import re
 import requests
 from pathlib import Path
 
@@ -22,7 +23,7 @@ RESEARCH_FILE = OUTPUT_DIR / "worldwide_research.json"
 OUTPUT_FILE = OUTPUT_DIR / "story.json"
 
 MAX_ATTEMPTS = 4
-TIMEOUT = (20, 120)
+TIMEOUT = (20, 150)
 MAX_OUTPUT_TOKENS = 16384
 
 CATEGORY_NAMES = {
@@ -46,38 +47,42 @@ CATEGORY_KEYWORDS = {
     ],
     "technology": [
         "technology", "artificial intelligence", "robot",
-        "robotics", "computer", "AI", "invention",
+        "robotics", "computer", "ai", "invention",
         "innovation", "digital", "machine", "tech"
     ],
 }
 
 CATEGORY_STYLE = {
     "world_trending": """
-Create an engaging Hindi explainer about a current global trend.
-Explain what is trending, where it is trending, and why people
-may be discussing it. Treat Google Trends as a discovery signal,
-not proof that a story is true.
+Create a globally relevant documentary-style explainer.
+Explain what the topic is, where it is being discussed,
+why it matters and what is actually known.
+Google Trends is only a discovery signal, never proof.
 """,
     "science_space": """
-Create an engaging science and space documentary-style script.
-Explain discoveries carefully in simple Hindi. Do not invent
-scientific results, dates, numbers, quotes or missions.
+Create a science and space documentary.
+Explain difficult concepts in simple Hindi.
+Clearly separate confirmed discoveries from theories.
+Never invent scientific results, missions or measurements.
 """,
     "world_history": """
-Create an engaging world-history documentary script.
-Use careful historical language. Do not invent dates, battles,
-people, quotations, archaeological findings or historical facts.
+Create a world-history documentary.
+Use careful historical language.
+Separate established historical facts from theories,
+legends and disputed interpretations.
+Never invent dates, people or archaeological discoveries.
 """,
     "technology": """
-Create an engaging technology documentary or explainer.
-Explain the technology in simple Hindi. Do not invent product
-specifications, company announcements, release dates or results.
+Create a technology documentary.
+Explain how the technology works, its real applications,
+limitations and possible future impact.
+Never invent product specifications or announcements.
 """,
     "viral_stories": """
-Create an engaging explainer around a globally discussed topic.
-Do not present rumours, allegations or unverified social posts
-as established facts. Clearly distinguish confirmed information
-from uncertainty.
+Create an engaging explainer about a globally discussed topic.
+Clearly separate confirmed information, allegations,
+unverified claims and speculation.
+Never present rumours as established facts.
 """,
 }
 
@@ -94,7 +99,9 @@ def read_json(path):
         with path.open("r", encoding="utf-8") as file:
             return json.load(file)
     except (OSError, json.JSONDecodeError) as error:
-        raise StoryError(f"Could not read {path.name}: {error}")
+        raise StoryError(
+            f"Could not read {path.name}: {error}"
+        ) from error
 
 
 def load_plan():
@@ -111,9 +118,7 @@ def load_plan():
     category_id = category.get("id")
 
     if category_id not in CATEGORY_NAMES:
-        raise StoryError(
-            f"Unsupported category: {category_id}"
-        )
+        raise StoryError(f"Unsupported category: {category_id}")
 
     return plan, category_id
 
@@ -125,11 +130,6 @@ def load_research():
         raise StoryError("Worldwide research data is invalid.")
 
     return research
-
-
-def contains_keyword(text, keywords):
-    text = str(text or "").lower()
-    return any(word.lower() in text for word in keywords)
 
 
 def make_candidate(title, source, url="", region="", traffic=""):
@@ -147,7 +147,21 @@ def collect_candidates(category_id, research):
     candidates = []
     seen = set()
 
+    trends = research.get("world_trending", [])
+    discoveries = research.get(
+        "science_history_news_discoveries", []
+    )
+
+    if not isinstance(trends, list):
+        trends = []
+
+    if not isinstance(discoveries, list):
+        discoveries = []
+
     def add(item):
+        if not isinstance(item, dict):
+            return
+
         title = str(item.get("title", "")).strip()
 
         if not title:
@@ -162,18 +176,7 @@ def collect_candidates(category_id, research):
         item["id"] = f"R{len(candidates) + 1:02d}"
         candidates.append(item)
 
-    trends = research.get("world_trending", [])
-    discoveries = research.get(
-        "science_history_news_discoveries", []
-    )
-
-    if not isinstance(trends, list):
-        trends = []
-
-    if not isinstance(discoveries, list):
-        discoveries = []
-
-    if category_id == "world_trending":
+    def add_trends():
         for item in trends:
             if not isinstance(item, dict):
                 continue
@@ -186,90 +189,42 @@ def collect_candidates(category_id, research):
                 item.get("traffic", ""),
             ))
 
-    elif category_id == "science_space":
+    def add_discoveries(keywords=None):
         for item in discoveries:
             if not isinstance(item, dict):
                 continue
 
-            combined = (
-                str(item.get("topic", "")) + " " +
-                str(item.get("source", ""))
-            )
+            title = str(item.get("topic", "")).strip()
+            source = str(item.get("source", "")).strip()
+            combined = f"{title} {source}".lower()
 
-            if contains_keyword(
-                combined,
-                CATEGORY_KEYWORDS["science_space"]
+            if keywords and not any(
+                keyword in combined for keyword in keywords
             ):
-                add(make_candidate(
-                    item.get("topic"),
-                    item.get("source"),
-                    item.get("url", ""),
-                ))
+                continue
+
+            add(make_candidate(
+                title,
+                source,
+                item.get("url", ""),
+            ))
+
+    if category_id in ("world_trending", "viral_stories"):
+        add_trends()
+
+    if category_id == "science_space":
+        add_discoveries(CATEGORY_KEYWORDS["science_space"])
 
     elif category_id == "world_history":
-        for item in discoveries:
-            if not isinstance(item, dict):
-                continue
-
-            combined = (
-                str(item.get("topic", "")) + " " +
-                str(item.get("source", ""))
-            )
-
-            if contains_keyword(
-                combined,
-                CATEGORY_KEYWORDS["world_history"]
-            ):
-                add(make_candidate(
-                    item.get("topic"),
-                    item.get("source"),
-                    item.get("url", ""),
-                ))
+        add_discoveries(CATEGORY_KEYWORDS["world_history"])
 
     elif category_id == "technology":
-        for item in discoveries:
-            if not isinstance(item, dict):
-                continue
-
-            combined = (
-                str(item.get("topic", "")) + " " +
-                str(item.get("source", ""))
-            )
-
-            if contains_keyword(
-                combined,
-                CATEGORY_KEYWORDS["technology"]
-            ):
-                add(make_candidate(
-                    item.get("topic"),
-                    item.get("source"),
-                    item.get("url", ""),
-                ))
+        add_discoveries(CATEGORY_KEYWORDS["technology"])
 
     elif category_id == "viral_stories":
-        for item in trends:
-            if not isinstance(item, dict):
-                continue
+        add_discoveries()
 
-            add(make_candidate(
-                item.get("topic"),
-                item.get("source", "Google Trends"),
-                item.get("url", ""),
-                item.get("region", ""),
-                item.get("traffic", ""),
-            ))
-
-        for item in discoveries:
-            if not isinstance(item, dict):
-                continue
-
-            add(make_candidate(
-                item.get("topic"),
-                item.get("source"),
-                item.get("url", ""),
-            ))
-
-    return candidates[:12]
+    return candidates[:15]
 
 
 def extract_json(text):
@@ -279,11 +234,12 @@ def extract_json(text):
     text = text.strip()
 
     if text.startswith("```"):
-        lines = [
-            line for line in text.splitlines()
-            if not line.strip().startswith("```")
-        ]
-        text = "\n".join(lines).strip()
+        text = re.sub(
+            r"^```(?:json)?\s*|\s*```$",
+            "",
+            text,
+            flags=re.IGNORECASE
+        ).strip()
 
     start = text.find("{")
     end = text.rfind("}")
@@ -294,7 +250,9 @@ def extract_json(text):
     try:
         result = json.loads(text[start:end + 1])
     except json.JSONDecodeError as error:
-        raise StoryError(f"Invalid generated JSON: {error}")
+        raise StoryError(
+            f"Invalid generated JSON: {error}"
+        ) from error
 
     if not isinstance(result, dict):
         raise StoryError("Generated response must be a JSON object.")
@@ -302,15 +260,30 @@ def extract_json(text):
     return result
 
 
+def spoken_word_count(story):
+    words = []
+
+    for scene in story.get("scenes", []):
+        narration = scene.get("narration", "")
+        words.extend(str(narration).split())
+
+        for dialogue in scene.get("dialogue", []):
+            words.extend(
+                str(dialogue.get("text", "")).split()
+            )
+
+    words.extend(str(story.get("ending", "")).split())
+
+    return len(words)
+
+
 def validate_story(story, category_id, episode, candidates):
     required = [
         "title",
-        "genre",
-        "episode",
-        "selected_research_id",
         "characters",
         "scenes",
         "ending",
+        "selected_research_id",
     ]
 
     for field in required:
@@ -320,16 +293,11 @@ def validate_story(story, category_id, episode, candidates):
     if not isinstance(story["title"], str) or not story["title"].strip():
         raise StoryError("Story title is missing.")
 
-    if story["episode"] != episode:
-        raise StoryError("Episode number does not match the plan.")
-
     valid_ids = {item["id"] for item in candidates}
     selected_id = story["selected_research_id"]
 
     if selected_id not in valid_ids:
-        raise StoryError(
-            "The selected research ID does not exist."
-        )
+        raise StoryError("Selected research ID does not exist.")
 
     characters = story["characters"]
     scenes = story["scenes"]
@@ -337,8 +305,8 @@ def validate_story(story, category_id, episode, candidates):
     if not isinstance(characters, list) or len(characters) < 2:
         raise StoryError("At least two characters are required.")
 
-    if not isinstance(scenes, list) or not 5 <= len(scenes) <= 7:
-        raise StoryError("Story must contain 5 to 7 scenes.")
+    if not isinstance(scenes, list) or len(scenes) != 7:
+        raise StoryError("Story must contain exactly 7 scenes.")
 
     character_names = set()
 
@@ -355,8 +323,6 @@ def validate_story(story, category_id, episode, candidates):
                 )
 
         character_names.add(character["name"].strip())
-
-    speakers = set()
 
     for index, scene in enumerate(scenes, start=1):
         if not isinstance(scene, dict):
@@ -401,30 +367,45 @@ def validate_story(story, category_id, episode, candidates):
             if not isinstance(text, str) or not text.strip():
                 raise StoryError("Dialogue text is empty.")
 
-            speakers.add(speaker)
-
     if not isinstance(story["ending"], str) or not story["ending"].strip():
         raise StoryError("Story ending is missing.")
 
-    story["genre"] = category_id
-    story["research_topic"] = next(
-        item["title"]
-        for item in candidates
+    total_words = spoken_word_count(story)
+
+    if total_words < 750:
+        raise StoryError(
+            f"Script is too short ({total_words} words). "
+            "At least 750 spoken words are required."
+        )
+
+    if total_words > 1600:
+        raise StoryError(
+            f"Script is too long ({total_words} words). "
+            "Maximum allowed is 1600 spoken words."
+        )
+
+    selected_source = next(
+        item for item in candidates
         if item["id"] == selected_id
     )
 
-    story["research_sources"] = [
-        item for item in candidates
-        if item["id"] == selected_id
-    ]
-
+    story["genre"] = category_id
+    story["episode"] = episode
+    story["research_topic"] = selected_source["title"]
+    story["research_sources"] = [selected_source]
     story["research_review_required"] = True
+    story["fact_check_status"] = "unverified_headline_only"
+    story["research_limitations"] = (
+        "The research feed supplies topic headlines and source links. "
+        "It does not independently verify every claim in the script. "
+        "Human fact-checking is required before public publishing."
+    )
+    story["spoken_word_count"] = total_words
 
     return story
 
 
 def build_prompt(category_id, episode, candidates):
-    category_name = CATEGORY_NAMES[category_id]
     candidate_text = json.dumps(
         candidates,
         ensure_ascii=False,
@@ -432,87 +413,112 @@ def build_prompt(category_id, episode, candidates):
     )
 
     return f"""
-You are the lead documentary scriptwriter of AI Hindi Hub.
+You are the senior documentary writer for AI Hindi Hub.
 
-Create an original, engaging Hindi documentary/explainer script.
+Create a premium-quality Hindi documentary script.
 
-CATEGORY: {category_name}
+CATEGORY: {CATEGORY_NAMES[category_id]}
 EPISODE: {episode}
 
 CATEGORY STYLE:
 {CATEGORY_STYLE[category_id]}
 
-RESEARCH CANDIDATES:
+AVAILABLE RESEARCH TOPICS:
 {candidate_text}
 
-RESEARCH RULES:
-1. Select exactly one research candidate.
-2. Return its exact ID in selected_research_id.
-3. Use only the supplied candidate as the starting topic.
-4. Do not invent dates, statistics, names, quotations,
-   scientific findings, historical events or official announcements.
-5. Do not claim that a Google Trends topic proves an event is true.
-6. If the supplied information is insufficient for a factual claim,
-   keep the explanation general and clearly express uncertainty.
-7. Never invent source URLs or pretend to have read an article.
-8. Do not present rumours as confirmed facts.
-9. The source list will be attached by the program. Do not create one.
+RESEARCH INTEGRITY RULES:
+1. Select exactly one supplied research candidate.
+2. Return its exact ID as selected_research_id.
+3. The candidate title is a topic lead, not proof of every claim.
+4. Never invent facts, dates, statistics, quotes, people,
+   scientific findings, historical discoveries or announcements.
+5. Never invent source URLs or claim to have read a source
+   whose contents were not supplied.
+6. Clearly identify uncertainty, theories and disputed claims.
+7. Do not turn a rumour into a confirmed fact.
+8. Do not use unsupported dramatic claims as facts.
+9. If details are unavailable, explain the subject generally
+   without fabricating missing information.
 
-SCRIPT RULES:
-1. Write natural Hindi in Devanagari.
-2. Start with a powerful 5-second hook.
-3. Create exactly 5 to 7 scenes.
-4. Every scene needs a location.
-5. Every scene needs detailed visual descriptions.
-6. Every scene needs Hindi narration.
-7. Every scene needs at least two dialogues.
-8. Every dialogue speaker must be a character in the characters list.
-9. Keep the story coherent and engaging.
-10. Write narration suitable for Hindi voice-over.
-11. Do not copy copyrighted scripts or characters.
-12. End with a meaningful conclusion.
-13. Include an interesting closing line.
-14. Return valid JSON only.
+SCRIPT LENGTH:
+Create approximately 1000 to 1300 spoken Hindi words.
+The combined narration, dialogue and ending should be suitable
+for a long-form documentary of roughly 8 to 10 minutes.
+Do not count headings, character names or scene labels as speech.
 
-REQUIRED JSON:
+STORY STRUCTURE:
+1. Exactly 7 scenes.
+2. Scene 1 must begin with a powerful 5-second hook.
+3. Scene 2 establishes the background and context.
+4. Scenes 3 to 5 develop the subject with clear explanations.
+5. Scene 6 explores implications, evidence or unanswered questions.
+6. Scene 7 delivers the conclusion and emotional payoff.
+7. End with a memorable closing line.
+8. Each scene must have a specific real-world location or setting.
+9. Each scene needs detailed, filmable visual descriptions.
+10. Each scene needs substantial Hindi narration.
+11. Each scene needs at least 2 meaningful dialogues.
+12. Dialogue must add new information or perspective.
+13. Do not repeat narration word-for-word in dialogue.
+14. Use only characters listed in the characters array.
+15. Use natural, conversational Hindi in Devanagari.
+16. Avoid unnecessary filler, repeated hooks and fake suspense.
+17. Do not copy copyrighted scripts or characters.
+
+VISUAL DIRECTION:
+Write visual_description as practical footage direction.
+Mention the visible subject, environment, action,
+time of day and camera framing where relevant.
+Describe real scenes that can be represented using stock footage.
+Do not request impossible or imaginary camera shots.
+
+VOICEOVER:
+Write narration and dialogue so they sound natural when spoken.
+Avoid abbreviations that a Hindi voice engine may pronounce badly.
+Do not include speaker labels inside the spoken text.
+
+OUTPUT:
+Return valid JSON only. No Markdown fences or explanations.
+
+REQUIRED JSON STRUCTURE:
 
 {{
-  "title": "Hindi title",
-  "genre": "{category_id}",
-  "episode": {episode},
+  "title": "Hindi documentary title",
   "selected_research_id": "R01",
   "characters": [
     {{
       "name": "Narrator",
-      "personality": "Clear and informative",
-      "description": "Professional documentary narrator"
+      "personality": "Clear, engaging and informative",
+      "description": "Documentary narrator"
     }},
     {{
       "name": "Expert",
-      "personality": "Curious and knowledgeable",
-      "description": "Documentary expert"
+      "personality": "Curious and analytical",
+      "description": "Subject matter explainer"
     }}
   ],
   "scenes": [
     {{
       "scene_number": 1,
-      "location": "Location",
-      "visual_description": "Detailed visual direction",
+      "location": "Specific location",
+      "visual_description": "Detailed filmable visual direction",
       "narration": "Hindi narration",
       "dialogue": [
         {{
           "speaker": "Narrator",
-          "text": "Hindi dialogue"
+          "text": "Hindi dialogue adding new information"
         }},
         {{
           "speaker": "Expert",
-          "text": "Hindi dialogue"
+          "text": "Hindi dialogue adding a new perspective"
         }}
       ]
     }}
   ],
-  "ending": "Conclusion and closing line"
+  "ending": "Hindi conclusion and closing line"
 }}
+
+Return exactly 7 scenes.
 """
 
 
@@ -523,7 +529,7 @@ def generate_story(category_id, episode, candidates):
     if not candidates:
         raise StoryError(
             f"No research topics available for {category_id}. "
-            "Check worldwide_research.json before retrying."
+            "Check worldwide_research.json."
         )
 
     prompt = build_prompt(
@@ -532,10 +538,13 @@ def generate_story(category_id, episode, candidates):
         candidates,
     )
 
-    prompt += (
-        "\n\nYOUTUBE AGENT STORY SKILL INSTRUCTIONS:\n"
-        + get_agent_instructions("story")
-    )
+    agent_instructions = get_agent_instructions("story")
+
+    if agent_instructions:
+        prompt += (
+            "\n\nADDITIONAL STORY AGENT INSTRUCTIONS:\n"
+            + str(agent_instructions)
+        )
 
     payload = {
         "contents": [
@@ -546,7 +555,7 @@ def generate_story(category_id, episode, candidates):
             }
         ],
         "generationConfig": {
-            "temperature": 0.5,
+            "temperature": 0.45,
             "responseMimeType": "application/json",
             "maxOutputTokens": MAX_OUTPUT_TOKENS,
         },
@@ -560,7 +569,9 @@ def generate_story(category_id, episode, candidates):
     last_error = "Unknown generation error"
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        print(f"Story generation attempt {attempt}/{MAX_ATTEMPTS}")
+        print(
+            f"Story generation attempt {attempt}/{MAX_ATTEMPTS}"
+        )
 
         try:
             response = requests.post(
@@ -573,12 +584,12 @@ def generate_story(category_id, episode, candidates):
             if response.status_code == 429 or response.status_code >= 500:
                 last_error = (
                     f"Temporary Gemini HTTP {response.status_code}: "
-                    f"{response.text[:500]}"
+                    f"{response.text[:400]}"
                 )
 
                 if attempt < MAX_ATTEMPTS:
                     delay = min(5 * (2 ** (attempt - 1)), 45)
-                    print(f"Waiting {delay} seconds before retry.")
+                    print(f"Retrying after {delay} seconds.")
                     time.sleep(delay)
                     continue
 
@@ -587,25 +598,28 @@ def generate_story(category_id, episode, candidates):
             if response.status_code >= 400:
                 raise StoryError(
                     f"Gemini HTTP {response.status_code}: "
-                    f"{response.text[:1000]}"
+                    f"{response.text[:800]}"
                 )
 
             result = response.json()
-            candidates_response = result.get("candidates", [])
+            response_candidates = result.get("candidates", [])
 
-            if not candidates_response:
+            if not response_candidates:
                 raise StoryError(
                     "Gemini returned no candidates: "
                     + str(result.get("promptFeedback", {}))
                 )
 
-            candidate = candidates_response[0]
-            finish_reason = candidate.get("finishReason", "UNKNOWN")
+            candidate = response_candidates[0]
+            finish_reason = candidate.get("finishReason", "")
 
             if finish_reason == "MAX_TOKENS":
                 raise StoryError("Gemini response was truncated.")
 
-            parts = candidate.get("content", {}).get("parts", [])
+            parts = candidate.get(
+                "content", {}
+            ).get("parts", [])
+
             generated_text = "".join(
                 part.get("text", "")
                 for part in parts
@@ -621,7 +635,11 @@ def generate_story(category_id, episode, candidates):
                 candidates,
             )
 
-        except (requests.exceptions.RequestException, ValueError, StoryError) as error:
+        except (
+            requests.exceptions.RequestException,
+            ValueError,
+            StoryError,
+        ) as error:
             last_error = str(error)
             print("Generation issue:", last_error)
 
@@ -642,22 +660,31 @@ def save_story(story):
 
     try:
         temporary.write_text(
-            json.dumps(story, ensure_ascii=False, indent=2),
+            json.dumps(
+                story,
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
+
         temporary.replace(OUTPUT_FILE)
 
     except OSError as error:
         if temporary.exists():
             temporary.unlink()
-        raise StoryError(f"Could not save story: {error}")
 
-    print("\nSUCCESS: Research-based story generated.")
+        raise StoryError(
+            f"Could not save story: {error}"
+        ) from error
+
+    print("\nSUCCESS: Documentary story generated.")
     print("Title:", story["title"])
     print("Category:", story["genre"])
     print("Research topic:", story["research_topic"])
-    print("Characters:", len(story["characters"]))
     print("Scenes:", len(story["scenes"]))
+    print("Spoken words:", story["spoken_word_count"])
+    print("Fact-check status:", story["fact_check_status"])
     print("Output:", OUTPUT_FILE)
 
 
@@ -682,10 +709,15 @@ def main():
 
     print("Selected category:", CATEGORY_NAMES[category_id])
     print("Episode:", episode)
-    print("Research candidates found:", len(candidates))
+    print("Research candidates:", len(candidates))
 
     for item in candidates[:5]:
-        print("-", item["title"], "|", item["source"])
+        print(
+            "-",
+            item["title"],
+            "|",
+            item["source"],
+        )
 
     story = generate_story(
         category_id,
