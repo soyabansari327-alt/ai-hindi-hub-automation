@@ -7,17 +7,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parent
 
 DEFAULT_PLAN = ROOT / "output" / "visual_plan.json"
 DEFAULT_AUDIO = ROOT / "output" / "voice.mp3"
 DEFAULT_SUBTITLES = ROOT / "output" / "subtitles.srt"
 DEFAULT_OUTPUT = ROOT / "output" / "final_video.mp4"
+DEFAULT_MUSIC = ROOT / "output" / "background_music.mp3"
 
 WIDTH = 1920
 HEIGHT = 1080
 FPS = 30
+TRANSITION = 0.45
+MUSIC_VOLUME = 0.12
 
 
 def run_command(command):
@@ -29,18 +31,16 @@ def run_command(command):
             text=True,
         )
     except subprocess.CalledProcessError as error:
-        details = (error.stderr or str(error))[-4000:]
+        details = (error.stderr or str(error))[-5000:]
         raise RuntimeError(
-            f"FFmpeg command failed:\n{details}"
+            f"FFmpeg failed:\n{details}"
         ) from error
 
 
 def check_tools():
-    for executable in ("ffmpeg", "ffprobe"):
-        if not shutil.which(executable):
-            raise RuntimeError(
-                f"{executable} is missing from PATH."
-            )
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            raise RuntimeError(f"{tool} is missing.")
 
 
 def get_duration(path):
@@ -54,85 +54,67 @@ def get_duration(path):
 
     try:
         duration = float(result.stdout.strip())
-    except (TypeError, ValueError):
+    except (ValueError, TypeError) as error:
         raise RuntimeError(
-            f"Could not read media duration: {path}"
-        )
+            f"Cannot read duration: {path}"
+        ) from error
 
     if duration <= 0:
-        raise RuntimeError(
-            f"Invalid media duration: {path}"
-        )
+        raise RuntimeError(f"Invalid duration: {path}")
 
     return duration
 
 
+def resolve_path(value):
+    path = Path(value)
+
+    if not path.is_absolute():
+        path = ROOT / path
+
+    return path.resolve()
+
+
 def load_scenes(plan_path):
     if not plan_path.is_file():
-        raise FileNotFoundError(
-            f"Visual plan not found: {plan_path}"
-        )
+        raise FileNotFoundError(plan_path)
 
-    try:
-        plan = json.loads(
-            plan_path.read_text(encoding="utf-8")
-        )
-    except json.JSONDecodeError as error:
-        raise RuntimeError(
-            f"Invalid visual plan JSON: {error}"
-        ) from error
+    plan = json.loads(
+        plan_path.read_text(encoding="utf-8")
+    )
 
     scenes = plan.get("scenes", [])
 
     if not isinstance(scenes, list) or not scenes:
-        raise RuntimeError(
-            "Visual plan contains no scenes."
-        )
+        raise RuntimeError("No scenes in visual plan.")
 
     validated = []
 
     for index, scene in enumerate(scenes, start=1):
         if not isinstance(scene, dict):
+            raise RuntimeError(f"Scene {index} is invalid.")
+
+        value = scene.get("video_path")
+
+        if not isinstance(value, str) or not value.strip():
             raise RuntimeError(
-                f"Invalid scene data at scene {index}."
+                f"Moving video missing for scene {index}."
             )
 
-        video_value = scene.get("video_path")
+        video = resolve_path(value)
 
-        if not isinstance(video_value, str) or not video_value.strip():
-            raise RuntimeError(
-                f"Moving video missing for scene {index}. "
-                "Run stock_video_fetcher.py first."
-            )
+        if not video.is_file():
+            raise FileNotFoundError(video)
 
-        video_path = Path(video_value)
-
-        if not video_path.is_absolute():
-            video_path = ROOT / video_path
-
-        if not video_path.is_file():
-            raise FileNotFoundError(
-                f"Scene video not found: {video_path}"
-            )
-
-        try:
-            duration = float(
-                scene.get("duration_seconds", 5)
-            )
-        except (TypeError, ValueError):
-            raise RuntimeError(
-                f"Invalid scene duration at scene {index}."
-            )
+        duration = float(scene.get("duration_seconds", 5))
 
         if duration <= 0:
             raise RuntimeError(
-                f"Scene {index} duration must be positive."
+                f"Invalid duration for scene {index}."
             )
 
         validated.append({
-            "video": video_path.resolve(),
+            "video": video,
             "duration": duration,
-            "number": scene.get("scene_number", index),
         })
 
     return validated
@@ -151,9 +133,6 @@ def escape_filter_path(path):
 
 
 def create_scene_segment(scene, output_path):
-    video = scene["video"]
-    duration = scene["duration"]
-
     video_filter = (
         f"scale={WIDTH}:{HEIGHT}:"
         "force_original_aspect_ratio=increase,"
@@ -163,42 +142,75 @@ def create_scene_segment(scene, output_path):
         "format=yuv420p"
     )
 
-    command = [
+    run_command([
         "ffmpeg",
         "-y",
         "-stream_loop", "-1",
-        "-i", str(video),
-        "-t", f"{duration:.3f}",
+        "-i", str(scene["video"]),
+        "-t", f"{scene['duration']:.3f}",
         "-an",
         "-vf", video_filter,
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "23",
+        "-crf", "22",
         "-pix_fmt", "yuv420p",
         "-r", str(FPS),
-        "-movflags", "+faststart",
         str(output_path),
-    ]
-
-    run_command(command)
+    ])
 
     if not output_path.is_file() or output_path.stat().st_size == 0:
         raise RuntimeError(
-            f"Scene segment was not created: {output_path}"
+            f"Scene segment failed: {output_path}"
         )
 
 
-def create_concat_file(segment_paths, concat_path):
-    lines = []
+def build_transition_filter(scenes, subtitles):
+    if len(scenes) == 1:
+        filters = ["[0:v]null[vbase]"]
+        current_label = "[vbase]"
+        total_duration = scenes[0]["duration"]
+    else:
+        filters = []
+        current_label = "[0:v]"
+        total_duration = scenes[0]["duration"]
 
-    for path in segment_paths:
-        escaped = str(path.resolve()).replace("'", "'\\''")
-        lines.append(f"file '{escaped}'")
+        for index in range(1, len(scenes)):
+            transition = min(
+                TRANSITION,
+                scenes[index - 1]["duration"] / 3,
+                scenes[index]["duration"] / 3,
+            )
 
-    concat_path.write_text(
-        "\n".join(lines) + "\n",
-        encoding="utf-8",
-    )
+            offset = total_duration - transition
+            output_label = f"[xf{index}]"
+
+            filters.append(
+                f"{current_label}[{index}:v]"
+                f"xfade=transition=fade:"
+                f"duration={transition:.3f}:"
+                f"offset={offset:.3f}{output_label}"
+            )
+
+            current_label = output_label
+            total_duration += (
+                scenes[index]["duration"] - transition
+            )
+
+    if subtitles:
+        subtitle_path = escape_filter_path(subtitles)
+        filters.append(
+            f"{current_label}"
+            f"subtitles='{subtitle_path}'"
+            "[vfinal]"
+        )
+        video_label = "[vfinal]"
+    else:
+        filters.append(
+            f"{current_label}null[vfinal]"
+        )
+        video_label = "[vfinal]"
+
+    return ";".join(filters), video_label, total_duration
 
 
 def render_video(
@@ -206,25 +218,22 @@ def render_video(
     audio_path=DEFAULT_AUDIO,
     output_path=DEFAULT_OUTPUT,
     subtitles_path=DEFAULT_SUBTITLES,
+    music_path=DEFAULT_MUSIC,
 ):
     check_tools()
 
-    audio = Path(audio_path)
-
-    if not audio.is_absolute():
-        audio = ROOT / audio
+    plan_path = resolve_path(visual_plan)
+    audio = resolve_path(audio_path)
+    output = resolve_path(output_path)
 
     if not audio.is_file():
         raise FileNotFoundError(
-            f"Voiceover audio not found: {audio}"
+            f"Voiceover not found: {audio}"
         )
 
-    audio = audio.resolve()
-    scenes = load_scenes(Path(visual_plan))
-
+    scenes = load_scenes(plan_path)
     audio_duration = get_duration(audio)
 
-    # Preserve scene proportions while matching the voiceover length.
     original_total = sum(
         scene["duration"] for scene in scenes
     )
@@ -232,88 +241,103 @@ def render_video(
     if original_total <= 0:
         raise RuntimeError("Total scene duration is invalid.")
 
-    scale_factor = audio_duration / original_total
+    scale = audio_duration / original_total
 
     for scene in scenes:
-        scene["duration"] *= scale_factor
-
-    output = Path(output_path)
-
-    if not output.is_absolute():
-        output = ROOT / output
-
-    output.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+        scene["duration"] *= scale
 
     subtitles = None
 
     if subtitles_path:
-        subtitles = Path(subtitles_path)
+        candidate = resolve_path(subtitles_path)
 
-        if not subtitles.is_absolute():
-            subtitles = ROOT / subtitles
+        if not candidate.is_file():
+            raise FileNotFoundError(candidate)
 
-        if not subtitles.is_file():
-            raise FileNotFoundError(
-                f"Subtitle file not found: {subtitles}"
-            )
+        subtitles = candidate
 
-        subtitles = subtitles.resolve()
+    music = None
 
-    with tempfile.TemporaryDirectory() as temp:
-        temp_dir = Path(temp)
-        segment_paths = []
+    if music_path:
+        candidate = resolve_path(music_path)
 
-        print("\nPreparing moving video scenes...")
+        if candidate.is_file():
+            music = candidate
+            print("Optional background music found.")
+        else:
+            print("No background music file. Voiceover only.")
+
+    output.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with tempfile.TemporaryDirectory() as temporary:
+        temp = Path(temporary)
+        segments = []
+
+        print("Preparing long-form scenes...")
 
         for index, scene in enumerate(scenes, start=1):
-            segment = temp_dir / f"segment_{index:03d}.mp4"
+            segment = temp / f"scene_{index:02d}.mp4"
 
             print(
-                f"Rendering scene {index}/{len(scenes)} "
-                f"({scene['duration']:.2f}s)"
+                f"Scene {index}/{len(scenes)} "
+                f"{scene['duration']:.1f}s"
             )
 
-            create_scene_segment(
-                scene,
-                segment,
-            )
+            create_scene_segment(scene, segment)
+            segments.append(segment)
 
-            segment_paths.append(segment)
-
-        concat_file = temp_dir / "video_segments.txt"
-
-        create_concat_file(
-            segment_paths,
-            concat_file,
+        filter_graph, video_label, final_duration = (
+            build_transition_filter(scenes, subtitles)
         )
 
-        command = [
-            "ffmpeg",
-            "-y",
-            "-f", "concat",
-            "-safe", "0",
-            "-i", str(concat_file),
-            "-i", str(audio),
-            "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-t", f"{audio_duration:.3f}",
-        ]
+        command = ["ffmpeg", "-y"]
 
-        if subtitles:
-            subtitle_filter = escape_filter_path(subtitles)
+        for segment in segments:
+            command.extend(["-i", str(segment)])
 
+        audio_index = len(segments)
+        command.extend(["-i", str(audio)])
+
+        music_index = None
+
+        if music:
+            music_index = audio_index + 1
             command.extend([
-                "-vf",
-                f"subtitles='{subtitle_filter}'",
+                "-stream_loop", "-1",
+                "-i", str(music)
             ])
 
         command.extend([
+            "-filter_complex",
+            filter_graph,
+            "-map", video_label,
+        ])
+
+        if music_index is not None:
+            audio_filter = (
+                f"[{audio_index}:a]volume=1.0[voice];"
+                f"[{music_index}:a]volume={MUSIC_VOLUME},"
+                "aresample=async=1[music];"
+                "[voice][music]amix=inputs=2:"
+                "duration=first:dropout_transition=2[aout]"
+            )
+
+            command.extend([
+                "-filter_complex",
+                filter_graph + ";" + audio_filter,
+            ])
+            command.extend(["-map", "[aout]"])
+        else:
+            command.extend(["-map", f"{audio_index}:a:0"])
+
+        command.extend([
+            "-t", f"{audio_duration:.3f}",
             "-c:v", "libx264",
             "-preset", "veryfast",
-            "-crf", "23",
+            "-crf", "22",
             "-pix_fmt", "yuv420p",
             "-r", str(FPS),
             "-c:a", "aac",
@@ -323,76 +347,62 @@ def render_video(
             str(output),
         ])
 
-        print("\nCombining scenes, voiceover and subtitles...")
+        print("Rendering transitions and final video...")
         run_command(command)
 
     if not output.is_file() or output.stat().st_size == 0:
-        raise RuntimeError(
-            "Final long-form video was not created."
-        )
+        raise RuntimeError("Final video was not created.")
 
     return {
-        "status": "success",
         "output": str(output),
         "size_bytes": output.stat().st_size,
-        "total_scenes": len(scenes),
-        "audio_duration": audio_duration,
+        "scenes": len(scenes),
+        "duration": audio_duration,
         "resolution": f"{WIDTH}x{HEIGHT}",
+        "transition": "crossfade",
+        "music_used": bool(music),
     }
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="AI Hindi Hub Moving Video Editor"
+        description="AI Hindi Hub Long Video Editor"
     )
 
-    parser.add_argument(
-        "--plan",
-        default=str(DEFAULT_PLAN),
-    )
-
-    parser.add_argument(
-        "--audio",
-        default=str(DEFAULT_AUDIO),
-    )
-
-    parser.add_argument(
-        "--subtitles",
-        default=str(DEFAULT_SUBTITLES),
-    )
-
-    parser.add_argument(
-        "--output",
-        default=str(DEFAULT_OUTPUT),
-    )
-
-    parser.add_argument(
-        "--no-subtitles",
-        action="store_true",
-    )
+    parser.add_argument("--plan", default=str(DEFAULT_PLAN))
+    parser.add_argument("--audio", default=str(DEFAULT_AUDIO))
+    parser.add_argument("--subtitles", default=str(DEFAULT_SUBTITLES))
+    parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
+    parser.add_argument("--music", default=str(DEFAULT_MUSIC))
+    parser.add_argument("--no-subtitles", action="store_true")
+    parser.add_argument("--no-music", action="store_true")
 
     args = parser.parse_args()
 
     try:
         result = render_video(
-            visual_plan=Path(args.plan),
-            audio_path=Path(args.audio),
-            output_path=Path(args.output),
+            visual_plan=args.plan,
+            audio_path=args.audio,
+            output_path=args.output,
             subtitles_path=(
-                None if args.no_subtitles
-                else Path(args.subtitles)
+                None if args.no_subtitles else args.subtitles
+            ),
+            music_path=(
+                None if args.no_music else args.music
             ),
         )
 
-        print("\nSUCCESS: Moving long-form video created.")
+        print("\nLONG VIDEO SUCCESS")
         print("Output:", result["output"])
-        print("Scenes:", result["total_scenes"])
-        print("Duration:", f"{result['audio_duration']:.2f}s")
+        print("Scenes:", result["scenes"])
+        print("Duration:", result["duration"])
         print("Resolution:", result["resolution"])
-        print("File size:", result["size_bytes"], "bytes")
+        print("Crossfade:", result["transition"])
+        print("Music used:", result["music_used"])
+        print("Size:", result["size_bytes"], "bytes")
 
     except Exception as error:
-        print(f"VIDEO EDITOR ERROR: {error}")
+        print("VIDEO EDITOR ERROR:", error)
         sys.exit(1)
 
 
