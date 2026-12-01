@@ -23,10 +23,8 @@ MAX_DOWNLOAD_MB = 80
 CACHE_HOURS = 24
 TIMEOUT = (20, 120)
 
-# Basic Hindi-to-English visual search vocabulary.
 HINDI_MAP = {
     "जंगल": "forest",
-    "पेड़": "trees",
     "पेड़": "trees",
     "गांव": "village",
     "गाँव": "village",
@@ -38,16 +36,12 @@ HINDI_MAP = {
     "पानी": "water",
     "समुद्र": "ocean",
     "पहाड़": "mountains",
-    "पहाड़": "mountains",
     "घर": "house",
-    "सड़क": "road",
     "सड़क": "road",
     "कार": "car",
     "गाड़ी": "vehicle",
-    "गाड़ी": "vehicle",
     "आसमान": "sky",
     "बादल": "clouds",
-    "अंधेरा": "darkness",
     "खेत": "farmland",
     "नदी": "river",
     "किला": "castle",
@@ -58,49 +52,45 @@ HINDI_MAP = {
     "चांद": "moon",
     "चाँद": "moon",
     "तारे": "stars",
-    "समय": "time",
-    "भविष्य": "future",
     "रोबोट": "robot",
     "मशीन": "machine",
     "मंदिर": "temple",
     "बाजार": "market",
     "बाज़ार": "market",
-    "स्कूल": "school",
     "अस्पताल": "hospital",
-    "लड़का": "boy",
-    "लड़का": "boy",
-    "लड़की": "girl",
-    "लड़की": "girl",
-    "आदमी": "man",
-    "औरत": "woman",
-    "बच्चा": "child",
-    "बच्चे": "children",
     "जानवर": "animal",
     "शेर": "lion",
     "हाथी": "elephant",
     "सांप": "snake",
     "साँप": "snake",
     "भूत": "ghost",
-    "डर": "fear",
-    "खुशी": "happiness",
-    "रोना": "crying",
-    "हंसना": "laughing",
-    "हँसना": "laughing",
+    "आग": "fire",
+    "विमान": "airplane",
+    "हवाई": "airplane",
+    "समाचार": "news",
+    "वैज्ञानिक": "scientist",
+    "प्रयोगशाला": "laboratory",
+    "कंप्यूटर": "computer",
+    "मोबाइल": "smartphone",
+    "उपग्रह": "satellite",
+    "मंगल": "mars",
+    "चंद्रमा": "moon",
+    "समय": "clock",
+    "भविष्य": "futuristic technology",
 }
 
 STOPWORDS = {
-    "और", "लेकिन", "क्योंकि", "था", "थी", "थे", "है", "हैं",
-    "एक", "यह", "वह", "उस", "इस", "उन", "इन", "की", "के",
-    "का", "को", "से", "पर", "में", "ही", "भी", "तो", "अब",
-    "फिर", "जब", "तब", "तक", "बहुत", "सभी", "कुछ", "अपना",
-    "अपने", "अपनी", "साथ", "लिए", "होकर", "करके", "उसका",
-    "उसकी", "उनका", "उनकी", "जैसे", "जैसा", "जैसी",
     "the", "and", "with", "from", "into", "that", "this",
     "there", "their", "they", "were", "was", "are", "for",
     "his", "her", "she", "him", "then", "when", "where",
     "which", "while", "about", "after", "before", "over",
     "under", "through", "scene", "cinematic", "detailed",
-    "visual", "description",
+    "visual", "description", "shot", "camera", "style",
+    "high", "quality", "professional", "dramatic",
+    "एक", "और", "लेकिन", "क्योंकि", "था", "थी", "थे",
+    "है", "हैं", "यह", "वह", "उस", "इस", "की", "के",
+    "का", "को", "से", "पर", "में", "ही", "भी", "तो",
+    "अब", "फिर", "जब", "तब", "बहुत", "सभी", "कुछ",
 }
 
 
@@ -110,39 +100,46 @@ def clean(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
-def build_query(scene):
-    source = " ".join([
-        clean(scene.get("location")),
-        clean(scene.get("visual_description")),
-        clean(scene.get("narration")),
-    ])
+def make_query(scene):
+    # Visual description gets priority over narration.
+    visual = clean(scene.get("visual_description"))
+    location = clean(scene.get("location"))
+    narration = clean(scene.get("narration"))
+
+    source = f"{visual} {location}".strip()
+
+    if not source:
+        source = narration
 
     translated = []
 
     for hindi, english in HINDI_MAP.items():
         if hindi in source:
-            translated.append(english)
+            translated.extend(english.split())
 
     english_words = re.findall(
         r"[a-zA-Z]{3,}",
         source.lower()
     )
 
-    for word in english_words:
-        if word not in STOPWORDS and word not in translated:
-            translated.append(word)
+    useful_words = [
+        word for word in english_words
+        if word not in STOPWORDS
+    ]
 
-    # Keep search phrases short and relevant.
-    unique = list(dict.fromkeys(translated))
+    combined = translated + useful_words
+    unique = list(dict.fromkeys(combined))
+
+    # Avoid overly broad search phrases.
     query = " ".join(unique[:5])
 
     if not query:
-        query = "cinematic dramatic landscape"
+        query = "cinematic nature landscape"
 
-    return query[:100]
+    return query[:90]
 
 
-def cache_path(query):
+def get_cache_path(query):
     digest = hashlib.sha256(
         query.encode("utf-8")
     ).hexdigest()
@@ -150,10 +147,9 @@ def cache_path(query):
     return CACHE_DIR / f"{digest}.json"
 
 
-def get_search_results(query, api_key):
+def get_results(query, api_key):
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-    path = cache_path(query)
+    path = get_cache_path(query)
 
     if path.is_file():
         age = time.time() - path.stat().st_mtime
@@ -164,7 +160,7 @@ def get_search_results(query, api_key):
                     path.read_text(encoding="utf-8")
                 )
                 if isinstance(cached, list):
-                    print("Using cached Pixabay results.")
+                    print("Using cached Pixabay search.")
                     return cached
             except (OSError, json.JSONDecodeError):
                 pass
@@ -184,16 +180,15 @@ def get_search_results(query, api_key):
     if response.status_code == 429:
         raise RuntimeError(
             "Pixabay rate limit reached. "
-            "Wait before retrying; do not repeatedly request."
+            "Wait before retrying."
         )
 
     response.raise_for_status()
 
-    data = response.json()
-    hits = data.get("hits", [])
+    hits = response.json().get("hits", [])
 
     if not isinstance(hits, list):
-        raise RuntimeError("Invalid Pixabay API response.")
+        raise RuntimeError("Invalid Pixabay response.")
 
     path.write_text(
         json.dumps(hits, ensure_ascii=False, indent=2),
@@ -203,11 +198,28 @@ def get_search_results(query, api_key):
     return hits
 
 
-def select_video(hits):
+def tag_score(hit, query):
+    tags = clean(hit.get("tags", "")).lower()
+    query_words = set(query.lower().split())
+    tag_words = set(re.findall(r"[a-zA-Z]{3,}", tags))
+
+    if not query_words:
+        return 0
+
+    matches = query_words.intersection(tag_words)
+    return len(matches)
+
+
+def select_video(hits, query, used_ids):
     candidates = []
 
     for hit in hits:
         if not isinstance(hit, dict):
+            continue
+
+        video_id = str(hit.get("id", ""))
+
+        if video_id and video_id in used_ids:
             continue
 
         variants = hit.get("videos", {})
@@ -215,18 +227,20 @@ def select_video(hits):
         if not isinstance(variants, dict):
             continue
 
+        selected = None
+
         for quality in ("large", "medium", "small"):
             item = variants.get(quality)
 
             if not isinstance(item, dict):
                 continue
 
-            url = item.get("url")
+            url = item.get("url", "")
             width = int(item.get("width", 0) or 0)
             height = int(item.get("height", 0) or 0)
             duration = float(hit.get("duration", 0) or 0)
 
-            if not url or not url.startswith("https://"):
+            if not url.startswith("https://"):
                 continue
 
             if width < 640 or height < 360:
@@ -235,18 +249,38 @@ def select_video(hits):
             if duration < 4:
                 continue
 
-            # Prefer larger footage without selecting tiny clips.
-            score = (width * height) + min(duration, 60) * 1000
-
-            candidates.append({
+            selected = {
                 "url": url,
                 "width": width,
                 "height": height,
                 "duration": duration,
-                "score": score,
-            })
-
+            }
             break
+
+        if not selected:
+            continue
+
+        relevance = tag_score(hit, query)
+
+        # Prefer relevant footage and HD resolution.
+        resolution_score = (
+            selected["width"] * selected["height"]
+        )
+
+        score = (
+            relevance * 1000000
+            + resolution_score
+            + min(selected["duration"], 60) * 1000
+        )
+
+        candidates.append({
+            **selected,
+            "score": score,
+            "id": video_id,
+            "tags": clean(hit.get("tags", "")),
+            "page_url": clean(hit.get("pageURL", "")),
+            "creator": clean(hit.get("user", "")),
+        })
 
     if not candidates:
         return None
@@ -260,44 +294,45 @@ def select_video(hits):
 
 
 def download_video(url, destination):
-    parsed = urlparse(url)
-
-    if parsed.scheme != "https":
+    if urlparse(url).scheme != "https":
         raise RuntimeError("Unsafe video URL rejected.")
 
-    with requests.get(
-        url,
-        stream=True,
-        timeout=TIMEOUT,
-    ) as response:
-        response.raise_for_status()
+    temporary = destination.with_suffix(".mp4.tmp")
+    total = 0
 
-        content_type = response.headers.get(
-            "Content-Type", ""
-        ).lower()
+    try:
+        with requests.get(
+            url,
+            stream=True,
+            timeout=TIMEOUT,
+        ) as response:
+            response.raise_for_status()
 
-        if "video" not in content_type and "octet-stream" not in content_type:
-            raise RuntimeError(
-                "Pixabay returned a non-video download."
-            )
+            content_type = response.headers.get(
+                "Content-Type", ""
+            ).lower()
 
-        content_length = response.headers.get(
-            "Content-Length"
-        )
-
-        if content_length:
-            if int(content_length) > MAX_DOWNLOAD_MB * 1024 * 1024:
+            if (
+                "video" not in content_type
+                and "octet-stream" not in content_type
+            ):
                 raise RuntimeError(
-                    "Video exceeds the configured download limit."
+                    "Pixabay returned a non-video file."
                 )
 
-        temporary = destination.with_suffix(".mp4.tmp")
-        total = 0
+            content_length = response.headers.get(
+                "Content-Length"
+            )
 
-        try:
+            if content_length:
+                if int(content_length) > MAX_DOWNLOAD_MB * 1024 * 1024:
+                    raise RuntimeError(
+                        "Video exceeds the download size limit."
+                    )
+
             with temporary.open("wb") as file:
                 for chunk in response.iter_content(
-                    chunk_size=1024 * 256
+                    chunk_size=256 * 1024
                 ):
                     if not chunk:
                         continue
@@ -311,23 +346,25 @@ def download_video(url, destination):
 
                     file.write(chunk)
 
-            if total == 0:
-                raise RuntimeError("Downloaded video is empty.")
+        if total == 0:
+            raise RuntimeError("Downloaded video is empty.")
 
-            temporary.replace(destination)
+        temporary.replace(destination)
 
-        except Exception:
-            if temporary.exists():
-                temporary.unlink()
-            raise
+    except Exception:
+        if temporary.exists():
+            temporary.unlink()
+        raise
 
 
 def main():
-    api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    api_key = os.environ.get(
+        "PIXABAY_API_KEY", ""
+    ).strip()
 
     if not api_key:
         raise RuntimeError(
-            "PIXABAY_API_KEY secret is missing."
+            "PIXABAY_API_KEY GitHub secret is missing."
         )
 
     if not PLAN_FILE.is_file():
@@ -346,38 +383,41 @@ def main():
 
     if len(scenes) > MAX_SCENES:
         raise RuntimeError(
-            f"Maximum supported scenes: {MAX_SCENES}. "
-            "Reduce the scene count before downloading."
+            f"Maximum supported scenes: {MAX_SCENES}."
         )
 
     VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 
-    successful = 0
+    used_ids = set()
     failures = []
+    successful = 0
 
     for index, scene in enumerate(scenes, start=1):
         if not isinstance(scene, dict):
-            failures.append(f"Scene {index}: invalid scene data")
+            failures.append(f"Scene {index}: invalid data")
             continue
 
         destination = (
             VIDEO_DIR / f"scene_{index:02d}.mp4"
         )
 
-        query = build_query(scene)
+        query = make_query(scene)
 
-        print(
-            f"\nScene {index}/{len(scenes)}"
-        )
-        print("Search phrase:", query)
+        print(f"\nScene {index}/{len(scenes)}")
+        print("Visual search:", query)
 
         try:
-            hits = get_search_results(query, api_key)
-            selected = select_video(hits)
+            hits = get_results(query, api_key)
+
+            selected = select_video(
+                hits,
+                query,
+                used_ids
+            )
 
             if not selected:
                 raise RuntimeError(
-                    "No suitable moving video found."
+                    "No relevant unused HD video found."
                 )
 
             download_video(
@@ -391,24 +431,28 @@ def main():
 
             scene["video_path"] = relative_path
             scene["video_source"] = "Pixabay"
+            scene["video_id"] = selected["id"]
+            scene["video_tags"] = selected["tags"]
+            scene["video_page_url"] = selected["page_url"]
+            scene["video_creator"] = selected["creator"]
             scene["video_width"] = selected["width"]
             scene["video_height"] = selected["height"]
             scene["video_duration"] = selected["duration"]
+            scene["search_query"] = query
             scene["status"] = "video_ready"
 
-            successful += 1
+            if selected["id"]:
+                used_ids.add(selected["id"])
 
-            print("Downloaded moving video:", relative_path)
+            successful += 1
+            print("Video ready:", relative_path)
+            print("Pixabay creator:", selected["creator"])
 
         except Exception as error:
             scene["video_path"] = None
             scene["status"] = "video_failed"
-
-            failures.append(
-                f"Scene {index}: {error}"
-            )
-
-            print("Scene download failed:", error)
+            failures.append(f"Scene {index}: {error}")
+            print("Scene failed:", error)
 
     temporary = PLAN_FILE.with_suffix(".json.tmp")
 
@@ -419,33 +463,26 @@ def main():
 
     temporary.replace(PLAN_FILE)
 
-    print("\nPIXABAY VIDEO FETCH SUMMARY")
-    print("Successful videos:", successful)
-    print("Failed scenes:", len(failures))
+    print("\nPIXABAY VIDEO REPORT")
+    print("Successful:", successful)
+    print("Failed:", len(failures))
     print("Total scenes:", len(scenes))
 
-    if failures:
-        for failure in failures:
-            print("-", failure)
-
-    if successful == 0:
-        raise RuntimeError(
-            "No moving videos were downloaded. "
-            "Video editing cannot continue."
-        )
+    for failure in failures:
+        print("-", failure)
 
     if successful != len(scenes):
         raise RuntimeError(
-            "Some scenes have no video. "
-            "Pipeline stopped to prevent a broken slideshow."
+            "Some scenes do not have moving footage. "
+            "Pipeline stopped."
         )
 
-    print("SUCCESS: All scenes have moving video clips.")
+    print("SUCCESS: Every scene has a selected video.")
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(f"PIXABAY FETCHER ERROR: {error}")
+        print("PIXABAY FETCHER ERROR:", error)
         sys.exit(1)
