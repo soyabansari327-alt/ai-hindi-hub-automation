@@ -9,11 +9,12 @@ on:
         required: true
         type: choice
         options:
-          - comedy
-          - horror
-          - retro_animation
-          - emotional
-        default: comedy
+          - world_trending
+          - science_space
+          - world_history
+          - technology
+          - viral_stories
+        default: world_trending
 
       upload_to_youtube:
         description: "Upload video to YouTube?"
