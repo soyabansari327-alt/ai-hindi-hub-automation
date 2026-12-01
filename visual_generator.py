@@ -1,294 +1,325 @@
+
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
-
-ROOT_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = ROOT_DIR / "output"
+ROOT = Path(__file__).resolve().parent
+OUTPUT_DIR = ROOT / "output"
 
 DEFAULT_INPUT = OUTPUT_DIR / "story.json"
 DEFAULT_OUTPUT = OUTPUT_DIR / "visual_plan.json"
 
-VISUAL_STYLE = (
-    "High-quality cinematic 3D animated film style, "
-    "detailed environment, expressive characters, "
-    "professional lighting, 16:9 composition, "
-    "consistent character appearance"
-)
+MAX_SCENES = 7
+
+STOPWORDS = {
+    "the", "and", "with", "from", "into", "that", "this",
+    "there", "their", "they", "were", "was", "are", "for",
+    "his", "her", "she", "him", "then", "when", "where",
+    "which", "while", "about", "after", "before", "over",
+    "under", "through", "scene", "cinematic", "detailed",
+    "visual", "description", "shot", "camera", "style",
+    "high", "quality", "professional", "dramatic",
+}
+
+HINDI_MAP = {
+    "जंगल": "forest",
+    "पेड़": "trees",
+    "गांव": "village",
+    "गाँव": "village",
+    "शहर": "city",
+    "रात": "night",
+    "दिन": "day",
+    "बारिश": "rain",
+    "आग": "fire",
+    "पानी": "water",
+    "समुद्र": "ocean",
+    "पहाड़": "mountains",
+    "घर": "house",
+    "सड़क": "road",
+    "कार": "car",
+    "गाड़ी": "vehicle",
+    "आसमान": "sky",
+    "बादल": "clouds",
+    "खेत": "farmland",
+    "नदी": "river",
+    "किला": "castle",
+    "युद्ध": "war",
+    "सैनिक": "soldier",
+    "अंतरिक्ष": "space",
+    "ग्रह": "planet",
+    "चांद": "moon",
+    "चाँद": "moon",
+    "तारे": "stars",
+    "रोबोट": "robot",
+    "मशीन": "machine",
+    "मंदिर": "temple",
+    "बाजार": "market",
+    "बाज़ार": "market",
+    "अस्पताल": "hospital",
+    "जानवर": "animal",
+    "शेर": "lion",
+    "हाथी": "elephant",
+    "सांप": "snake",
+    "साँप": "snake",
+    "विमान": "airplane",
+    "वैज्ञानिक": "scientist",
+    "प्रयोगशाला": "laboratory",
+    "कंप्यूटर": "computer",
+    "मोबाइल": "smartphone",
+    "उपग्रह": "satellite",
+    "मंगल": "mars",
+    "चंद्रमा": "moon",
+    "भविष्य": "future technology",
+}
 
 
 def load_story(input_path):
     path = Path(input_path)
 
-    if not path.exists():
-        raise FileNotFoundError(f"Story file not found: {path}")
+    if not path.is_absolute():
+        path = ROOT / path
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Story file not found: {path}"
+        )
 
     if path.suffix.lower() == ".json":
         try:
-            with path.open("r", encoding="utf-8") as file:
-                story = json.load(file)
+            data = json.loads(
+                path.read_text(encoding="utf-8")
+            )
         except json.JSONDecodeError as error:
-            raise ValueError(f"Invalid story JSON: {error}")
+            raise ValueError(
+                f"Invalid story JSON: {error}"
+            ) from error
 
-        if not isinstance(story, dict):
-            raise ValueError("Story JSON must contain an object.")
+        if not isinstance(data, dict):
+            raise ValueError("Story JSON must be an object.")
 
-        scenes = story.get("scenes")
+        scenes = data.get("scenes")
 
         if not isinstance(scenes, list) or not scenes:
-            raise ValueError("Story JSON contains no valid scenes.")
+            raise ValueError("Story contains no scenes.")
 
-        characters = story.get("characters", [])
-
-        if not isinstance(characters, list):
-            raise ValueError("Characters must be a list.")
-
-        return {
-            "title": str(story.get("title", "Untitled Story")),
-            "characters": characters,
-            "scenes": scenes,
-        }
+        return data
 
     text = path.read_text(encoding="utf-8").strip()
 
     if not text:
-        raise ValueError("Story file is empty.")
+        raise ValueError("Story text is empty.")
+
+    sentences = re.split(r"(?<=[.!?।])\s+", text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+
+    scenes = []
+
+    for index in range(0, len(sentences), 3):
+        part = " ".join(sentences[index:index + 3])
+
+        scenes.append({
+            "scene_number": len(scenes) + 1,
+            "location": "Real-world location related to narration",
+            "visual_description": part,
+            "narration": part,
+            "dialogue": [],
+        })
 
     return {
         "title": path.stem,
         "characters": [],
-        "scenes": [
-            {
-                "scene_number": index,
-                "location": "As described in narration",
-                "visual_description": sentence,
-                "narration": sentence,
-                "dialogue": [],
-            }
-            for index, sentence in enumerate(
-                split_into_scenes(text), start=1
-            )
-        ],
+        "scenes": scenes,
     }
 
 
-def split_into_scenes(text, max_sentences=3):
-    import re
+def clean_text(value):
+    if not isinstance(value, str):
+        return ""
 
-    sentences = re.split(r'(?<=[.!?।])\s+', text)
+    return re.sub(r"\s+", " ", value).strip()
 
-    sentences = [
-        sentence.strip()
-        for sentence in sentences
-        if sentence.strip()
+
+def make_search_terms(scene):
+    visual = clean_text(scene.get("visual_description"))
+    location = clean_text(scene.get("location"))
+    narration = clean_text(scene.get("narration"))
+
+    source = f"{visual} {location}".strip()
+
+    if not source:
+        source = narration
+
+    translated = []
+
+    for hindi, english in HINDI_MAP.items():
+        if hindi in source:
+            translated.extend(english.split())
+
+    english_words = re.findall(
+        r"[a-zA-Z]{3,}",
+        source.lower()
+    )
+
+    useful = [
+        word for word in english_words
+        if word not in STOPWORDS
     ]
 
-    scenes = []
+    words = list(dict.fromkeys(translated + useful))
 
-    for index in range(0, len(sentences), max_sentences):
-        scenes.append(
-            " ".join(sentences[index:index + max_sentences])
-        )
+    if not words:
+        words = ["documentary", "real", "world"]
 
-    return scenes
-
-
-def build_character_reference(characters):
-    references = []
-
-    for character in characters:
-        if not isinstance(character, dict):
-            continue
-
-        name = character.get("name", "")
-        description = character.get("description", "")
-        personality = character.get("personality", "")
-
-        if name:
-            references.append(
-                f"{name}: {description}. Personality: {personality}"
-            )
-
-    return " | ".join(references)
-
-
-def create_visual_prompt(
-    scene,
-    scene_number,
-    character_reference=""
-):
-    location = scene.get("location", "")
-    description = scene.get("visual_description", "")
-    narration = scene.get("narration", "")
-
-    if not isinstance(description, str) or not description.strip():
-        raise ValueError(
-            f"Scene {scene_number} has no visual description."
-        )
-
-    prompt_parts = [
-        f"Scene {scene_number}.",
-        f"Location: {location}.",
-        f"Visual direction: {description}.",
-        f"Story context: {narration}.",
-    ]
-
-    if character_reference:
-        prompt_parts.append(
-            f"Character reference: {character_reference}."
-        )
-
-    prompt_parts.extend([
-        f"Visual style: {VISUAL_STYLE}.",
-        "Maintain consistent character appearance, "
-        "clothing, facial features and proportions across scenes.",
-        "No text, subtitles, logos or watermarks.",
-    ])
-
-    return " ".join(prompt_parts)
+    return " ".join(words[:7])
 
 
 def estimate_duration(scene):
-    narration = scene.get("narration", "")
+    narration = clean_text(scene.get("narration"))
     dialogue = scene.get("dialogue", [])
 
-    spoken_text = narration
+    spoken = narration
 
     if isinstance(dialogue, list):
         for item in dialogue:
             if isinstance(item, dict):
-                spoken_text += " " + str(item.get("text", ""))
+                spoken += " " + clean_text(item.get("text"))
 
-    word_count = len(spoken_text.split())
+    words = len(spoken.split())
 
-    return max(5, min(30, round(word_count / 2.5)))
+    return max(5, min(35, round(words / 2.5)))
 
 
-def generate_visual_plan(
-    story,
-    output_path=DEFAULT_OUTPUT
-):
-    if not isinstance(story, dict):
-        raise ValueError("Invalid story data.")
+def build_visual_plan(story):
+    scenes = story.get("scenes", [])
 
-    source_scenes = story.get("scenes", [])
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("No scenes found.")
 
-    if not isinstance(source_scenes, list) or not source_scenes:
-        raise ValueError("No scenes found in story.")
+    if len(scenes) > MAX_SCENES:
+        raise ValueError(
+            f"Maximum supported scenes: {MAX_SCENES}."
+        )
 
-    character_reference = build_character_reference(
-        story.get("characters", [])
-    )
-
-    visual_plan = {
+    result = {
         "project": "AI Hindi Hub",
-        "title": story.get("title", "Untitled Story"),
+        "title": clean_text(story.get("title")) or "Untitled",
         "format": "16:9",
-        "visual_style": VISUAL_STYLE,
-        "total_scenes": len(source_scenes),
-        "image_generation_note": (
-            "This file contains prompts only. "
-            "Actual image files must be generated separately."
-        ),
+        "resolution": "1920x1080",
+        "fps": 30,
+        "visual_source": "Pixabay stock footage",
+        "total_scenes": len(scenes),
         "scenes": [],
     }
 
-    for index, scene in enumerate(source_scenes, start=1):
+    for index, scene in enumerate(scenes, start=1):
         if not isinstance(scene, dict):
-            raise ValueError(f"Scene {index} has invalid format.")
+            raise ValueError(f"Scene {index} is invalid.")
 
-        narration = scene.get("narration", "")
+        narration = clean_text(scene.get("narration"))
+        description = clean_text(
+            scene.get("visual_description")
+        )
+        location = clean_text(scene.get("location"))
 
-        if not isinstance(narration, str) or not narration.strip():
-            raise ValueError(f"Scene {index} narration is missing.")
+        if not narration:
+            raise ValueError(
+                f"Scene {index} narration is missing."
+            )
 
-        scene_number = scene.get("scene_number", index)
+        if not description:
+            raise ValueError(
+                f"Scene {index} visual description is missing."
+            )
 
-        scene_data = {
-            "scene_number": scene_number,
-            "location": scene.get("location", ""),
-            "narration": narration.strip(),
+        if not location:
+            location = "Real-world documentary setting"
+
+        search_query = make_search_terms(scene)
+
+        result["scenes"].append({
+            "scene_number": index,
+            "location": location,
+            "narration": narration,
             "dialogue": scene.get("dialogue", []),
-            "visual_description": scene.get(
-                "visual_description", ""
+            "visual_description": description,
+            "visual_prompt": (
+                f"Real-world documentary footage. "
+                f"Subject: {description}. "
+                f"Location: {location}. "
+                "Natural realistic lighting, authentic environment, "
+                "clear subject, cinematic camera framing, "
+                "no text, no subtitles, no logos."
             ),
-            "visual_prompt": create_visual_prompt(
-                scene,
-                scene_number,
-                character_reference
+            "search_query": search_query,
+            "camera_direction": (
+                "Use natural camera movement where available: "
+                "slow pan, tracking shot, aerial view or close-up."
             ),
             "duration_seconds": estimate_duration(scene),
             "status": "pending",
-            "image_path": None,
-        }
+            "video_path": None,
+            "video_source": None,
+        })
 
-        visual_plan["scenes"].append(scene_data)
-
-    output = Path(output_path)
-    output.parent.mkdir(parents=True, exist_ok=True)
-
-    temporary_output = output.with_suffix(
-        output.suffix + ".tmp"
-    )
-
-    try:
-        temporary_output.write_text(
-            json.dumps(
-                visual_plan,
-                ensure_ascii=False,
-                indent=4
-            ),
-            encoding="utf-8"
-        )
-
-        temporary_output.replace(output)
-
-    except Exception:
-        if temporary_output.exists():
-            temporary_output.unlink()
-        raise
-
-    return visual_plan
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="AI Hindi Hub Visual Plan Generator"
+        description="AI Hindi Hub Visual Planner"
     )
 
     parser.add_argument(
         "--input",
-        default=str(DEFAULT_INPUT),
-        help="Input story JSON or TXT file"
+        default=str(DEFAULT_INPUT)
     )
 
     parser.add_argument(
         "--output",
-        default=str(DEFAULT_OUTPUT),
-        help="Output visual plan JSON file"
+        default=str(DEFAULT_OUTPUT)
     )
 
     args = parser.parse_args()
 
     try:
         story = load_story(args.input)
+        plan = build_visual_plan(story)
 
-        plan = generate_visual_plan(
-            story,
-            args.output
+        output = Path(args.output)
+
+        if not output.is_absolute():
+            output = ROOT / output
+
+        output.parent.mkdir(
+            parents=True,
+            exist_ok=True
         )
 
-        print("SUCCESS: Visual plan generated.")
-        print(f"Story: {plan['title']}")
-        print(f"Total scenes: {plan['total_scenes']}")
-        print(f"Output: {args.output}")
-        print(
-            "NOTE: Actual images are not generated by this script."
+        temporary = output.with_suffix(
+            output.suffix + ".tmp"
         )
+
+        temporary.write_text(
+            json.dumps(
+                plan,
+                ensure_ascii=False,
+                indent=4
+            ),
+            encoding="utf-8"
+        )
+
+        temporary.replace(output)
+
+        print("SUCCESS: Visual plan created.")
+        print("Title:", plan["title"])
+        print("Scenes:", plan["total_scenes"])
+        print("Source: Pixabay moving footage")
+        print("Output:", output)
 
     except Exception as error:
-        print(f"ERROR: {error}")
+        print("VISUAL GENERATOR ERROR:", error)
         sys.exit(1)
 
 
