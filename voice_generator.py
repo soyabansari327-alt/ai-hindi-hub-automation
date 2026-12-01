@@ -1,7 +1,9 @@
+
 import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -9,14 +11,23 @@ try:
     import edge_tts
 except ImportError:
     print("ERROR: edge-tts is not installed.")
-    print("Install using: pip install edge-tts")
     sys.exit(1)
+
 
 ROOT_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT_DIR / "output"
+
 DEFAULT_INPUT = OUTPUT_DIR / "story.json"
 DEFAULT_OUTPUT = OUTPUT_DIR / "voice.mp3"
 DEFAULT_VOICE = "hi-IN-SwaraNeural"
+
+
+def clean_spoken_text(value):
+    if not isinstance(value, str):
+        return ""
+
+    value = re.sub(r"\s+", " ", value).strip()
+    return value
 
 
 def extract_story_text(data):
@@ -34,40 +45,44 @@ def extract_story_text(data):
         if not isinstance(scene, dict):
             raise ValueError(f"Scene {index} has invalid format.")
 
-        narration = scene.get("narration", "")
+        narration = clean_spoken_text(
+            scene.get("narration", "")
+        )
 
-        if not isinstance(narration, str) or not narration.strip():
-            raise ValueError(f"Scene {index} narration is missing.")
+        if not narration:
+            raise ValueError(
+                f"Scene {index} narration is missing."
+            )
 
-        spoken_parts.append(narration.strip())
+        spoken_parts.append(narration)
 
         dialogues = scene.get("dialogue", [])
 
         if not isinstance(dialogues, list):
-            raise ValueError(f"Scene {index} dialogue must be a list.")
+            raise ValueError(
+                f"Scene {index} dialogue must be a list."
+            )
 
         for dialogue in dialogues:
             if not isinstance(dialogue, dict):
                 raise ValueError("Invalid dialogue format.")
 
-            text = dialogue.get("text", "")
+            text = clean_spoken_text(
+                dialogue.get("text", "")
+            )
 
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("Dialogue text is missing.")
+            if text:
+                # Speaker names are deliberately excluded.
+                spoken_parts.append(text)
 
-            speaker = dialogue.get("speaker", "")
+    ending = clean_spoken_text(
+        data.get("ending", "")
+    )
 
-            if speaker:
-                spoken_parts.append(f"{speaker}: {text.strip()}")
-            else:
-                spoken_parts.append(text.strip())
+    if ending:
+        spoken_parts.append(ending)
 
-    ending = data.get("ending", "")
-
-    if isinstance(ending, str) and ending.strip():
-        spoken_parts.append(ending.strip())
-
-    result = "\n".join(spoken_parts).strip()
+    result = "\n\n".join(spoken_parts).strip()
 
     if not result:
         raise ValueError("No spoken text found.")
@@ -82,18 +97,24 @@ def load_story_text(input_path):
         path = ROOT_DIR / path
 
     if not path.is_file():
-        raise FileNotFoundError(f"Story file not found: {path}")
+        raise FileNotFoundError(
+            f"Story file not found: {path}"
+        )
 
     if path.suffix.lower() == ".json":
         try:
             with path.open("r", encoding="utf-8") as file:
                 data = json.load(file)
         except json.JSONDecodeError as error:
-            raise ValueError(f"Invalid story JSON: {error}") from error
+            raise ValueError(
+                f"Invalid story JSON: {error}"
+            ) from error
 
         return extract_story_text(data)
 
-    text = path.read_text(encoding="utf-8").strip()
+    text = path.read_text(
+        encoding="utf-8"
+    ).strip()
 
     if not text:
         raise ValueError("Story text is empty.")
@@ -114,7 +135,10 @@ async def generate_voice_async(
     if not output.is_absolute():
         output = ROOT_DIR / output
 
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
     try:
         communicator = edge_tts.Communicate(
@@ -125,7 +149,9 @@ async def generate_voice_async(
         await communicator.save(str(output))
 
         if not output.is_file() or output.stat().st_size == 0:
-            raise RuntimeError("Voice file was not generated.")
+            raise RuntimeError(
+                "Voice file was not generated."
+            )
 
         return str(output)
 
@@ -144,7 +170,11 @@ def generate_voice(
     voice=DEFAULT_VOICE
 ):
     return asyncio.run(
-        generate_voice_async(text, output_path, voice)
+        generate_voice_async(
+            text,
+            output_path,
+            voice
+        )
     )
 
 
@@ -173,7 +203,10 @@ def main():
 
     parser.add_argument(
         "--voice",
-        default=os.getenv("VOICE_NAME", DEFAULT_VOICE),
+        default=os.getenv(
+            "VOICE_NAME",
+            DEFAULT_VOICE
+        ),
         help="Microsoft Edge TTS voice name"
     )
 
@@ -192,7 +225,9 @@ def main():
             args.voice
         )
 
-        print(f"SUCCESS: Voice generated at {result}")
+        print("SUCCESS: Voice generated.")
+        print("Voice:", args.voice)
+        print("Output:", result)
 
     except Exception as error:
         print(
