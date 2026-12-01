@@ -1,4 +1,3 @@
-
 {
   "channel_name": "AI Hindi Hub",
   "language": "Hindi",
@@ -6,49 +5,39 @@
   "publishing": "public",
   "categories": [
     {
-      "id": "comedy",
-      "name": "Comedy Stories",
+      "id": "world_trending",
+      "name": "World Trending",
       "enabled": true,
-      "series": ["Jignesh and Bablu"],
-      "recurring_characters": true
-    },
-    {
-      "id": "horror",
-      "name": "Horror and Mystery",
-      "enabled": true,
-      "recurring_characters": true
-    },
-    {
-      "id": "retro_animation",
-      "name": "1980s Inspired Retro Animation",
-      "enabled": true,
-      "original_characters_only": true
-    },
-    {
-      "id": "animation_history",
-      "name": "World Animation History",
-      "enabled": false,
-      "research_required": true
-    },
-    {
-      "id": "world_war",
-      "name": "World War Documentaries",
-      "enabled": false,
       "research_required": true,
       "fact_check_required": true
     },
     {
-      "id": "biography",
-      "name": "Historical Biographies",
-      "enabled": false,
+      "id": "science_space",
+      "name": "Science & Space",
+      "enabled": true,
       "research_required": true,
       "fact_check_required": true
     },
     {
-      "id": "emotional",
-      "name": "Emotional and Inspirational Stories",
+      "id": "world_history",
+      "name": "World History",
       "enabled": true,
-      "recurring_characters": true
+      "research_required": true,
+      "fact_check_required": true
+    },
+    {
+      "id": "technology",
+      "name": "Technology",
+      "enabled": true,
+      "research_required": true,
+      "fact_check_required": true
+    },
+    {
+      "id": "viral_stories",
+      "name": "Viral Stories",
+      "enabled": true,
+      "research_required": true,
+      "fact_check_required": true
     }
   ]
 }
