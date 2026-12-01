@@ -4,3 +4,4 @@ google-auth-httplib2
 requests
 edge-tts
 Pillow
+yt-dlp
