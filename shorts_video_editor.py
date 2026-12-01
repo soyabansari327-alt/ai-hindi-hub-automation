@@ -1,153 +1,313 @@
+
+import argparse
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+
 ROOT = Path(__file__).resolve().parent
 
-PLAN = ROOT / "output" / "visual_plan.json"
-AUDIO = ROOT / "output" / "shorts_voice.mp3"
-SUBTITLES = ROOT / "output" / "shorts_subtitles.srt"
-OUTPUT = ROOT / "output" / "shorts_video.mp4"
+DEFAULT_PLAN = ROOT / "output" / "visual_plan.json"
+DEFAULT_AUDIO = ROOT / "output" / "shorts_voice.mp3"
+DEFAULT_SUBTITLES = ROOT / "output" / "shorts_subtitles.srt"
+DEFAULT_OUTPUT = ROOT / "output" / "shorts_video.mp4"
+
+WIDTH = 1080
+HEIGHT = 1920
+FPS = 30
 
 MAX_DURATION = 58.0
 MAX_SCENES = 3
 
 
-def escape_concat_path(path):
-    return str(path).replace("'", "'\\''")
+def run_command(command):
+    try:
+        return subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as error:
+        details = (error.stderr or str(error))[-4000:]
+        raise RuntimeError(
+            f"FFmpeg command failed:\n{details}"
+        ) from error
 
 
-def get_audio_duration():
-    command = [
+def check_tools():
+    for executable in ("ffmpeg", "ffprobe"):
+        if not shutil.which(executable):
+            raise RuntimeError(
+                f"{executable} is missing from PATH."
+            )
+
+
+def get_duration(path):
+    result = run_command([
         "ffprobe",
         "-v", "error",
         "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1",
-        str(AUDIO)
-    ]
+        str(path),
+    ])
 
-    result = subprocess.run(
-        command,
-        check=True,
-        capture_output=True,
-        text=True
-    )
-
-    duration = float(result.stdout.strip())
+    try:
+        duration = float(result.stdout.strip())
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            f"Could not read media duration: {path}"
+        )
 
     if duration <= 0:
-        raise ValueError("Shorts audio duration is invalid.")
+        raise RuntimeError(
+            f"Invalid media duration: {path}"
+        )
 
-    return min(duration, MAX_DURATION)
+    return duration
 
 
-def load_scenes(target_duration):
-    for path in (PLAN, AUDIO, SUBTITLES):
-        if not path.is_file():
-            raise FileNotFoundError(f"Required file missing: {path}")
+def load_scenes(plan_path, audio_duration):
+    if not plan_path.is_file():
+        raise FileNotFoundError(
+            f"Visual plan not found: {plan_path}"
+        )
 
-    data = json.loads(PLAN.read_text(encoding="utf-8"))
-    scenes = data.get("scenes", [])
+    try:
+        plan = json.loads(
+            plan_path.read_text(encoding="utf-8")
+        )
+    except json.JSONDecodeError as error:
+        raise RuntimeError(
+            f"Invalid visual plan JSON: {error}"
+        ) from error
+
+    scenes = plan.get("scenes", [])
 
     if not isinstance(scenes, list) or not scenes:
-        raise ValueError("No scenes found in visual_plan.json")
+        raise RuntimeError(
+            "Visual plan contains no scenes."
+        )
 
     selected = []
-    original_total = 0.0
 
-    for index, scene in enumerate(scenes[:MAX_SCENES], start=1):
+    for index, scene in enumerate(
+        scenes[:MAX_SCENES],
+        start=1,
+    ):
         if not isinstance(scene, dict):
-            raise ValueError(f"Invalid scene format at scene {index}")
-
-        image_value = scene.get("shorts_image_path")
-
-        if not image_value:
-            raise ValueError(
-                f"Scene {index} has no shorts_image_path."
+            raise RuntimeError(
+                f"Invalid scene data at scene {index}."
             )
 
-        image = ROOT / image_value
+        video_value = scene.get("video_path")
 
-        if not image.is_file():
+        if not isinstance(video_value, str) or not video_value.strip():
+            raise RuntimeError(
+                f"Moving video missing for Shorts scene {index}. "
+                "Run stock_video_fetcher.py first."
+            )
+
+        video_path = Path(video_value)
+
+        if not video_path.is_absolute():
+            video_path = ROOT / video_path
+
+        if not video_path.is_file():
             raise FileNotFoundError(
-                f"Vertical Shorts image missing: {image}"
+                f"Shorts scene video not found: {video_path}"
             )
 
         try:
-            duration = float(scene.get("duration_seconds", 5))
+            duration = float(
+                scene.get("duration_seconds", 5)
+            )
         except (TypeError, ValueError):
-            raise ValueError(
-                f"Invalid duration_seconds in scene {index}"
+            raise RuntimeError(
+                f"Invalid duration in Shorts scene {index}."
             )
 
         if duration <= 0:
-            raise ValueError(
-                f"Scene {index} duration must be greater than zero."
+            raise RuntimeError(
+                f"Scene {index} duration must be positive."
             )
 
-        selected.append((image.resolve(), duration))
-        original_total += duration
+        selected.append({
+            "video": video_path.resolve(),
+            "duration": duration,
+        })
 
     if not selected:
-        raise ValueError("No valid Shorts scenes selected.")
+        raise RuntimeError(
+            "No moving video scenes available for Shorts."
+        )
 
-    # Extend or shorten scene display times to match Shorts audio.
-    scale = target_duration / original_total
+    total = sum(
+        scene["duration"] for scene in selected
+    )
 
-    return [
-        (image, duration * scale)
-        for image, duration in selected
-    ]
+    scale_factor = audio_duration / total
+
+    for scene in selected:
+        scene["duration"] *= scale_factor
+
+    return selected
 
 
-def create_concat_file(selected, concat_path):
-    lines = []
-
-    for image, duration in selected:
-        lines.append(f"file '{escape_concat_path(image)}'")
-        lines.append(f"duration {duration:.3f}")
-
-    last_image = escape_concat_path(selected[-1][0])
-    lines.append(f"file '{last_image}'")
-
-    concat_path.write_text(
-        "\n".join(lines) + "\n",
-        encoding="utf-8"
+def escape_filter_path(path):
+    return (
+        str(path.resolve())
+        .replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace(",", "\\,")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
     )
 
 
-def main():
-    for executable in ("ffmpeg", "ffprobe"):
-        if not shutil.which(executable):
-            raise RuntimeError(
-                f"{executable} is missing or unavailable in PATH."
-            )
+def create_scene_segment(scene, output_path):
+    video = scene["video"]
+    duration = scene["duration"]
 
-    audio_duration = get_audio_duration()
-    selected = load_scenes(audio_duration)
+    video_filter = (
+        f"scale={WIDTH}:{HEIGHT}:"
+        "force_original_aspect_ratio=increase,"
+        f"crop={WIDTH}:{HEIGHT},"
+        "setsar=1,"
+        f"fps={FPS},"
+        "format=yuv420p"
+    )
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "ffmpeg",
+        "-y",
+        "-stream_loop", "-1",
+        "-i", str(video),
+        "-t", f"{duration:.3f}",
+        "-an",
+        "-vf", video_filter,
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23",
+        "-pix_fmt", "yuv420p",
+        "-r", str(FPS),
+        "-movflags", "+faststart",
+        str(output_path),
+    ]
 
-    with tempfile.TemporaryDirectory() as temp:
-        concat_file = Path(temp) / "shorts_scenes.txt"
-        create_concat_file(selected, concat_file)
+    run_command(command)
 
-        subtitle_path = (
-            str(SUBTITLES.resolve())
-            .replace("\\", "\\\\")
-            .replace(":", "\\:")
-            .replace("'", "\\'")
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"Shorts scene segment not created: {output_path}"
         )
 
-        video_filter = (
-            "scale=1080:1920:force_original_aspect_ratio=decrease,"
-            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
-            "setsar=1,fps=30,"
-            f"subtitles='{subtitle_path}':"
-            "force_style='FontSize=17,Bold=1,Outline=3,"
-            "Alignment=2,MarginV=240'"
+
+def create_concat_file(segment_paths, concat_path):
+    lines = []
+
+    for path in segment_paths:
+        escaped = str(path.resolve()).replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+
+    concat_path.write_text(
+        "\n".join(lines) + "\n",
+        encoding="utf-8",
+    )
+
+
+def render_video(
+    visual_plan=DEFAULT_PLAN,
+    audio_path=DEFAULT_AUDIO,
+    subtitles_path=DEFAULT_SUBTITLES,
+    output_path=DEFAULT_OUTPUT,
+):
+    check_tools()
+
+    audio = Path(audio_path)
+
+    if not audio.is_absolute():
+        audio = ROOT / audio
+
+    if not audio.is_file():
+        raise FileNotFoundError(
+            f"Shorts voiceover not found: {audio}"
+        )
+
+    audio = audio.resolve()
+    actual_audio_duration = get_duration(audio)
+
+    audio_duration = min(
+        actual_audio_duration,
+        MAX_DURATION,
+    )
+
+    if actual_audio_duration > MAX_DURATION:
+        print(
+            "WARNING: Shorts audio exceeds 58 seconds. "
+            "Output will be limited to 58 seconds."
+        )
+
+    scenes = load_scenes(
+        Path(visual_plan),
+        audio_duration,
+    )
+
+    output = Path(output_path)
+
+    if not output.is_absolute():
+        output = ROOT / output
+
+    output.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    subtitles = None
+
+    if subtitles_path:
+        subtitles = Path(subtitles_path)
+
+        if not subtitles.is_absolute():
+            subtitles = ROOT / subtitles
+
+        if not subtitles.is_file():
+            raise FileNotFoundError(
+                f"Shorts subtitles not found: {subtitles}"
+            )
+
+        subtitles = subtitles.resolve()
+
+    with tempfile.TemporaryDirectory() as temp:
+        temp_dir = Path(temp)
+        segment_paths = []
+
+        print("\nPreparing vertical moving video scenes...")
+
+        for index, scene in enumerate(scenes, start=1):
+            segment = temp_dir / f"short_scene_{index:03d}.mp4"
+
+            print(
+                f"Rendering Shorts scene {index}/{len(scenes)} "
+                f"({scene['duration']:.2f}s)"
+            )
+
+            create_scene_segment(
+                scene,
+                segment,
+            )
+
+            segment_paths.append(segment)
+
+        concat_file = temp_dir / "shorts_segments.txt"
+
+        create_concat_file(
+            segment_paths,
+            concat_file,
         )
 
         command = [
@@ -156,44 +316,108 @@ def main():
             "-f", "concat",
             "-safe", "0",
             "-i", str(concat_file),
-            "-i", str(AUDIO.resolve()),
-            "-t", str(audio_duration),
-            "-vf", video_filter,
+            "-i", str(audio),
             "-map", "0:v:0",
             "-map", "1:a:0",
+            "-t", f"{audio_duration:.3f}",
+        ]
+
+        if subtitles:
+            subtitle_filter = escape_filter_path(subtitles)
+
+            command.extend([
+                "-vf",
+                (
+                    f"subtitles='{subtitle_filter}':"
+                    "force_style='FontSize=17,Bold=1,"
+                    "Outline=3,Alignment=2,MarginV=240'"
+                ),
+            ])
+
+        command.extend([
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "23",
             "-pix_fmt", "yuv420p",
+            "-r", str(FPS),
             "-c:a", "aac",
             "-b:a", "128k",
             "-shortest",
             "-movflags", "+faststart",
-            str(OUTPUT)
-        ]
+            str(output),
+        ])
 
-        try:
-            subprocess.run(
-                command,
-                check=True,
-                capture_output=True,
-                text=True
-            )
-        except subprocess.CalledProcessError as error:
-            details = (error.stderr or str(error))[-3000:]
-            raise RuntimeError(
-                f"Shorts rendering failed:\n{details}"
-            ) from error
+        print("\nCombining vertical scenes, voiceover and subtitles...")
+        run_command(command)
 
-    if not OUTPUT.is_file() or OUTPUT.stat().st_size == 0:
-        raise RuntimeError("Shorts output was not created correctly.")
+    if not output.is_file() or output.stat().st_size == 0:
+        raise RuntimeError(
+            "Shorts video was not created."
+        )
 
-    print("SUCCESS: Shorts video created.")
-    print("Format: 1080x1920 (9:16)")
-    print(f"Scenes used: {len(selected)}")
-    print(f"Audio duration: {audio_duration:.2f} seconds")
-    print(f"Output: {OUTPUT}")
-    print(f"File size: {OUTPUT.stat().st_size} bytes")
+    return {
+        "status": "success",
+        "output": str(output),
+        "size_bytes": output.stat().st_size,
+        "total_scenes": len(scenes),
+        "duration": audio_duration,
+        "resolution": f"{WIDTH}x{HEIGHT}",
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="AI Hindi Hub Moving Shorts Editor"
+    )
+
+    parser.add_argument(
+        "--plan",
+        default=str(DEFAULT_PLAN),
+    )
+
+    parser.add_argument(
+        "--audio",
+        default=str(DEFAULT_AUDIO),
+    )
+
+    parser.add_argument(
+        "--subtitles",
+        default=str(DEFAULT_SUBTITLES),
+    )
+
+    parser.add_argument(
+        "--output",
+        default=str(DEFAULT_OUTPUT),
+    )
+
+    parser.add_argument(
+        "--no-subtitles",
+        action="store_true",
+    )
+
+    args = parser.parse_args()
+
+    try:
+        result = render_video(
+            visual_plan=Path(args.plan),
+            audio_path=Path(args.audio),
+            subtitles_path=(
+                None if args.no_subtitles
+                else Path(args.subtitles)
+            ),
+            output_path=Path(args.output),
+        )
+
+        print("\nSUCCESS: Moving Shorts video created.")
+        print("Output:", result["output"])
+        print("Scenes:", result["total_scenes"])
+        print("Duration:", f"{result['duration']:.2f}s")
+        print("Resolution:", result["resolution"])
+        print("File size:", result["size_bytes"], "bytes")
+
+    except Exception as error:
+        print(f"SHORTS EDITOR ERROR: {error}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
