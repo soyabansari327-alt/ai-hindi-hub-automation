@@ -1,5 +1,5 @@
 
-name: AI Hindi Hub Complete Automation
+name: AI Hindi Hub 3D Shorts Automation
 
 on:
   workflow_dispatch:
@@ -63,7 +63,6 @@ jobs:
 
     env:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
 
       YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
       YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -77,6 +76,8 @@ jobs:
       YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'private' }}
       YOUTUBE_PUBLISH_AT: ${{ github.event.inputs.publish_at || '' }}
 
+      PYTHONUNBUFFERED: "1"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -85,11 +86,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
 
-      - name: Install FFmpeg
+      - name: Install Blender, FFmpeg and Hindi fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y blender ffmpeg fonts-noto-core
+          blender --version
+          ffmpeg -version
+          ffprobe -version
 
       - name: Install Python dependencies
         run: |
@@ -101,20 +107,16 @@ jobs:
           python - <<'PY'
           import os
 
-          required = [
-              "GEMINI_API_KEY",
-              "PIXABAY_API_KEY",
-          ]
+          required = ["GEMINI_API_KEY"]
 
           missing = [
-              key for key in required
-              if not os.getenv(key)
+              name for name in required
+              if not os.getenv(name, "").strip()
           ]
 
           if missing:
               raise SystemExit(
-                  "Missing required secrets: "
-                  + ", ".join(missing)
+                  "Missing required secrets: " + ", ".join(missing)
               )
 
           if os.getenv("UPLOAD_TO_YOUTUBE", "false").lower() == "true":
@@ -125,19 +127,18 @@ jobs:
               ]
 
               missing = [
-                  key for key in youtube
-                  if not os.getenv(key)
+                  name for name in youtube
+                  if not os.getenv(name, "").strip()
               ]
 
               if missing:
                   raise SystemExit(
-                      "Missing YouTube secrets: "
-                      + ", ".join(missing)
+                      "Missing YouTube secrets: " + ", ".join(missing)
                   )
 
               if not os.getenv("YOUTUBE_PUBLISH_AT", "").strip():
                   raise SystemExit(
-                      "Missing scheduled YouTube publish time."
+                      "Scheduled YouTube publish time is missing."
                   )
 
               if os.getenv("YOUTUBE_PRIVACY_STATUS", "private") != "private":
@@ -145,20 +146,20 @@ jobs:
                       "Scheduled publishing requires private visibility."
                   )
 
-          print("Required secrets check passed.")
+          print("Required secret checks passed.")
           PY
 
       - name: Run Worldwide Research Agent
         run: python trend_research.py
 
-      - name: Run complete video pipeline
+      - name: Run 3D Shorts Pipeline
         run: python pipeline.py
 
       - name: Upload generated files as artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-hindi-hub-video-output
+          name: ai-hindi-hub-3d-shorts
           path: output/
           if-no-files-found: warn
           retention-days: 7
