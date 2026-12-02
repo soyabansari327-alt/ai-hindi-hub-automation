@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from google.oauth2.credentials import Credentials
@@ -19,7 +20,7 @@ SCOPES = [
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 
-DEFAULT_VIDEO = "output/final_video.mp4"
+DEFAULT_VIDEO = "output/shorts_video.mp4"
 DEFAULT_METADATA = "output/youtube_metadata.json"
 
 MAX_RETRIES = 5
@@ -42,29 +43,26 @@ def get_credentials():
         token_uri=TOKEN_URI,
         client_id=client_id,
         client_secret=client_secret,
-        scopes=SCOPES
+        scopes=SCOPES,
     )
 
     credentials.refresh(Request())
-
     return credentials
 
 
 def create_youtube_service():
-    credentials = get_credentials()
-
     return build(
         "youtube",
         "v3",
-        credentials=credentials,
-        cache_discovery=False
+        credentials=get_credentials(),
+        cache_discovery=False,
     )
 
 
 def load_metadata(metadata_path):
     path = Path(metadata_path)
 
-    if not path.exists():
+    if not path.is_file():
         raise FileNotFoundError(
             f"Metadata file not found: {path}"
         )
@@ -76,7 +74,7 @@ def load_metadata(metadata_path):
     description = metadata.get("description", "")
     tags = metadata.get("tags", [])
 
-    if not title or not isinstance(title, str):
+    if not isinstance(title, str) or not title.strip():
         raise ValueError("A valid video title is required.")
 
     if len(title) > 100:
@@ -92,19 +90,45 @@ def load_metadata(metadata_path):
         raise ValueError("Every tag must be text.")
 
     return {
-        "title": title,
+        "title": title.strip(),
         "description": description,
         "tags": tags,
-        "categoryId": str(
-            metadata.get("category_id", "22")
-        )
+        "categoryId": str(metadata.get("category_id", "22")),
     }
+
+
+def validate_publish_at(value):
+    if not value:
+        return None
+
+    try:
+        publish_time = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
+    except ValueError as error:
+        raise ValueError(
+            "publish-at must be ISO format, for example "
+            "2026-12-05T19:00:00+05:30"
+        ) from error
+
+    if publish_time.tzinfo is None:
+        raise ValueError(
+            "publish-at must include a timezone offset."
+        )
+
+    if publish_time <= datetime.now(timezone.utc):
+        raise ValueError(
+            "Scheduled publish time must be in the future."
+        )
+
+    return publish_time.isoformat()
 
 
 def upload_video(
     video_path=DEFAULT_VIDEO,
     metadata_path=DEFAULT_METADATA,
-    privacy_status="public"
+    privacy_status="private",
+    publish_at=None,
 ):
     video = Path(video_path)
 
@@ -119,37 +143,47 @@ def upload_video(
     if privacy_status not in (
         "public",
         "private",
-        "unlisted"
+        "unlisted",
     ):
         raise ValueError("Invalid privacy status.")
 
-    metadata = load_metadata(metadata_path)
+    scheduled_time = validate_publish_at(publish_at)
 
-    youtube = create_youtube_service()
+    if scheduled_time and privacy_status != "private":
+        raise ValueError(
+            "Scheduled publishing requires private visibility."
+        )
+
+    metadata = load_metadata(metadata_path)
 
     body = {
         "snippet": {
             "title": metadata["title"],
             "description": metadata["description"],
             "tags": metadata["tags"],
-            "categoryId": metadata["categoryId"]
+            "categoryId": metadata["categoryId"],
         },
         "status": {
-            "privacyStatus": privacy_status
-        }
+            "privacyStatus": privacy_status,
+        },
     }
+
+    if scheduled_time:
+        body["status"]["publishAt"] = scheduled_time
+
+    youtube = create_youtube_service()
 
     media = MediaFileUpload(
         str(video),
         mimetype="video/mp4",
         chunksize=CHUNK_SIZE,
-        resumable=True
+        resumable=True,
     )
 
     request = youtube.videos().insert(
         part="snippet,status",
         body=body,
-        media_body=media
+        media_body=media,
     )
 
     response = None
@@ -161,7 +195,7 @@ def upload_video(
 
             if status:
                 print(
-                    f"Upload progress: "
+                    "Upload progress: "
                     f"{int(status.progress() * 100)}%"
                 )
 
@@ -181,7 +215,7 @@ def upload_video(
             wait_time = min(2 ** retries, 60)
 
             print(
-                f"Temporary YouTube error. "
+                "Temporary YouTube error. "
                 f"Retrying in {wait_time} seconds."
             )
 
@@ -200,29 +234,35 @@ def upload_video(
         "video_url": (
             f"https://www.youtube.com/watch?v={video_id}"
         ),
-        "privacy_status": privacy_status
+        "privacy_status": privacy_status,
+        "publish_at": scheduled_time,
     }
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="AI Hindi Hub YouTube Uploader"
+        description="AI Hindi Hub YouTube Shorts Uploader"
     )
 
     parser.add_argument(
         "--video",
-        default=DEFAULT_VIDEO
+        default=DEFAULT_VIDEO,
     )
 
     parser.add_argument(
         "--metadata",
-        default=DEFAULT_METADATA
+        default=DEFAULT_METADATA,
     )
 
     parser.add_argument(
         "--privacy",
         choices=["public", "private", "unlisted"],
-        default="public"
+        default="private",
+    )
+
+    parser.add_argument(
+        "--publish-at",
+        default=os.getenv("YOUTUBE_PUBLISH_AT", ""),
     )
 
     args = parser.parse_args()
@@ -231,16 +271,20 @@ def main():
         result = upload_video(
             video_path=args.video,
             metadata_path=args.metadata,
-            privacy_status=args.privacy
+            privacy_status=args.privacy,
+            publish_at=args.publish_at or None,
         )
 
-        print("\nSUCCESS: YouTube upload completed.")
-        print(f"Video ID: {result['video_id']}")
-        print(f"Video URL: {result['video_url']}")
-        print(f"Visibility: {result['privacy_status']}")
+        print("\nSUCCESS: YouTube Shorts upload completed.")
+        print("Video ID:", result["video_id"])
+        print("Video URL:", result["video_url"])
+        print("Visibility:", result["privacy_status"])
+
+        if result["publish_at"]:
+            print("Scheduled publish:", result["publish_at"])
 
     except Exception as error:
-        print(f"ERROR: {error}")
+        print("ERROR:", error)
         sys.exit(1)
 
 
