@@ -34,6 +34,16 @@ on:
           - "true"
         default: "false"
 
+      privacy_status:
+        description: "YouTube video visibility"
+        required: true
+        type: choice
+        options:
+          - private
+          - unlisted
+          - public
+        default: private
+
       publish_at:
         description: "Scheduled publish time (India time)"
         required: true
@@ -64,6 +74,7 @@ jobs:
 
       UPLOAD_TO_YOUTUBE: ${{ github.event.inputs.upload_to_youtube || 'false' }}
       YOUTUBE_POLICY_APPROVED: ${{ github.event.inputs.policy_approved || 'false' }}
+      YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'private' }}
       YOUTUBE_PUBLISH_AT: ${{ github.event.inputs.publish_at || '' }}
 
     steps:
@@ -127,6 +138,11 @@ jobs:
               if not os.getenv("YOUTUBE_PUBLISH_AT", "").strip():
                   raise SystemExit(
                       "Missing scheduled YouTube publish time."
+                  )
+
+              if os.getenv("YOUTUBE_PRIVACY_STATUS", "private") != "private":
+                  raise SystemExit(
+                      "Scheduled publishing requires private visibility."
                   )
 
           print("Required secrets check passed.")
