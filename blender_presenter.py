@@ -3,37 +3,89 @@ import argparse
 import json
 import math
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import bpy
 from mathutils import Vector
 
-
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "output"
-PLAN = OUTPUT / "visual_plan.json"
 
 WIDTH = 540
 HEIGHT = 960
 FPS = 12
+MAX_DURATION = 58
 
 
-def clear_scene():
-    bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.object.delete(use_global=False)
+def run(command):
+    return subprocess.run(
+        command,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
-def material(name, color, metallic=0.0, roughness=0.45):
-    mat = bpy.data.materials.new(name)
-    mat.diffuse_color = (*color, 1)
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = (*color, 1)
-    bsdf.inputs["Metallic"].default_value = metallic
-    bsdf.inputs["Roughness"].default_value = roughness
-    return mat
+def audio_duration(audio):
+    result = run([
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(audio),
+    ])
+    return min(float(result.stdout.strip()), MAX_DURATION)
+
+
+def get_voice_energy(audio, frames):
+    with tempfile.TemporaryDirectory() as folder:
+        raw = Path(folder) / "voice.raw"
+
+        run([
+            "ffmpeg", "-y", "-v", "error",
+            "-i", str(audio),
+            "-ac", "1",
+            "-ar", "8000",
+            "-f", "s16le",
+            str(raw),
+        ])
+
+        data = raw.read_bytes()
+
+    count = len(data) // 2
+    if count == 0:
+        return [0.2] * frames
+
+    samples = struct.unpack("<" + "h" * count, data[:count * 2])
+    per_frame = max(1, 8000 // FPS)
+    result = []
+
+    for frame in range(frames):
+        chunk = samples[
+            frame * per_frame:
+            min((frame + 1) * per_frame, count)
+        ]
+
+        if not chunk:
+            result.append(0.15)
+            continue
+
+        rms = math.sqrt(
+            sum(x * x for x in chunk) / len(chunk)
+        )
+
+        result.append(max(0.08, min(1.0, rms / 7000)))
+
+    return result
+
+
+def material(name, color):
+    obj = bpy.data.materials.new(name)
+    obj.diffuse_color = (*color, 1)
+    return obj
 
 
 def sphere(name, location, scale, mat):
@@ -50,271 +102,316 @@ def sphere(name, location, scale, mat):
     return obj
 
 
-def cube(name, location, scale, mat, bevel=0.15):
-    bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+def cube(name, location, dimensions, mat):
+    bpy.ops.mesh.primitive_cube_add(
+        size=1,
+        location=location,
+    )
     obj = bpy.context.object
     obj.name = name
-    obj.dimensions = scale
+    obj.dimensions = dimensions
+
     bpy.ops.object.transform_apply(
         location=False,
         rotation=False,
         scale=True,
     )
+
     obj.data.materials.append(mat)
 
-    modifier = obj.modifiers.new("Soft edges", "BEVEL")
-    modifier.width = bevel
-    modifier.segments = 4
-
+    bevel = obj.modifiers.new("Rounded edges", "BEVEL")
+    bevel.width = 0.12
+    bevel.segments = 3
     obj.modifiers.new("Weighted normals", "WEIGHTED_NORMAL")
+
     return obj
 
 
-def add_text(body, location, size, mat, name):
+def add_text(body, location, size, mat):
     bpy.ops.object.text_add(location=location)
     obj = bpy.context.object
-    obj.name = name
-    obj.data.body = body
+    obj.name = "Category title"
+    obj.data.body = body[:36]
     obj.data.size = size
-    obj.data.extrude = 0.012
-    obj.data.bevel_depth = 0.003
+    obj.rotation_euler = (math.radians(90), 0, 0)
     obj.data.materials.append(mat)
     return obj
 
 
-def animate_object(obj, frames, rotations=None, locations=None):
-    if rotations:
-        for frame, rotation in rotations:
-            obj.rotation_euler = rotation
-            obj.keyframe_insert(
-                data_path="rotation_euler",
-                frame=frame,
-            )
+def animate_rotation(obj, total_frames, middle):
+    obj.rotation_euler = (0, 0, 0)
+    obj.keyframe_insert(data_path="rotation_euler", frame=1)
 
-    if locations:
-        for frame, location in locations:
-            obj.location = location
-            obj.keyframe_insert(
-                data_path="location",
-                frame=frame,
-            )
+    obj.rotation_euler = middle
+    obj.keyframe_insert(
+        data_path="rotation_euler",
+        frame=max(2, total_frames // 2),
+    )
+
+    obj.rotation_euler = (0, 0, 0)
+    obj.keyframe_insert(
+        data_path="rotation_euler",
+        frame=total_frames,
+    )
 
 
-def create_character(mats, total_frames):
-    skin = mats["skin"]
-    dark = mats["dark"]
-    shirt = mats["shirt"]
-    white = mats["white"]
-    iris = mats["iris"]
+def make_presenter(m, energy, total_frames):
+    skin = m["skin"]
+    hair = m["hair"]
+    shirt = m["shirt"]
 
     head = sphere(
-        "3D Character Head",
-        (0, 0, 3.4),
-        (0.92, 0.82, 1.08),
+        "3D presenter head",
+        (0, 0, 4.05),
+        (0.88, 0.72, 1.0),
         skin,
     )
 
     sphere(
         "Hair",
-        (0, 0.02, 4.12),
-        (0.94, 0.83, 0.40),
-        dark,
+        (0, 0.04, 4.72),
+        (0.90, 0.74, 0.38),
+        hair,
     )
 
-    # Ears
-    sphere("Left ear", (-0.91, 0, 3.35), (0.18, 0.16, 0.27), skin)
-    sphere("Right ear", (0.91, 0, 3.35), (0.18, 0.16, 0.27), skin)
+    sphere("Left ear", (-0.86, 0, 4.0), (0.16, 0.15, 0.25), skin)
+    sphere("Right ear", (0.86, 0, 4.0), (0.16, 0.15, 0.25), skin)
 
-    # Eyes
-    for x in (-0.34, 0.34):
-        sphere("Eye white", (x, -0.755, 3.62), (0.19, 0.09, 0.22), white)
-        sphere("Eye iris", (x, -0.84, 3.61), (0.09, 0.045, 0.12), iris)
-        sphere("Eye pupil", (x, -0.88, 3.61), (0.045, 0.025, 0.07), dark)
+    eyes = []
 
-    # Nose
-    sphere(
-        "Nose",
-        (0, -0.86, 3.35),
-        (0.13, 0.15, 0.20),
-        skin,
-    )
+    for x in (-0.32, 0.32):
+        eye = sphere(
+            "Eye",
+            (x, -0.67, 4.25),
+            (0.17, 0.075, 0.19),
+            m["white"],
+        )
+        eyes.append(eye)
 
-    # Animated mouth
-    mouth = sphere(
-        "Talking mouth",
-        (0, -0.835, 3.08),
-        (0.23, 0.055, 0.035),
-        dark,
-    )
-
-    for frame in range(1, total_frames + 1, 3):
-        phase = (frame // 3) % 4
-        mouth.scale.z = [0.035, 0.11, 0.055, 0.14][phase]
-        mouth.keyframe_insert(
-            data_path="scale",
-            frame=frame,
+        sphere(
+            "Iris",
+            (x, -0.735, 4.24),
+            (0.085, 0.035, 0.105),
+            m["iris"],
         )
 
-    # Smile at opening and ending
-    mouth.scale.z = 0.035
-    mouth.keyframe_insert(data_path="scale", frame=1)
-    mouth.keyframe_insert(data_path="scale", frame=total_frames)
+        sphere(
+            "Pupil",
+            (x, -0.765, 4.24),
+            (0.042, 0.025, 0.065),
+            hair,
+        )
 
-    # Eyebrows
-    for x in (-0.34, 0.34):
         brow = sphere(
             "Eyebrow",
-            (x, -0.77, 3.91),
-            (0.23, 0.055, 0.055),
-            dark,
+            (x, -0.68, 4.53),
+            (0.21, 0.055, 0.055),
+            hair,
         )
-        brow.rotation_euler[1] = -0.12 if x < 0 else 0.12
+        brow.rotation_euler.y = -0.1 if x < 0 else 0.1
 
-    # Neck and torso
-    cube(
-        "Neck",
-        (0, 0, 2.25),
-        (0.42, 0.42, 0.48),
+    sphere(
+        "Nose",
+        (0, -0.74, 4.02),
+        (0.12, 0.12, 0.18),
         skin,
     )
 
-    torso = sphere(
-        "Animated shirt",
-        (0, 0.05, 1.55),
-        (1.02, 0.58, 1.0),
+    mouth = sphere(
+        "Animated mouth",
+        (0, -0.70, 3.78),
+        (0.22, 0.045, 0.035),
+        hair,
+    )
+
+    # Voice-energy-based mouth opening.
+    for frame in range(1, total_frames + 1):
+        value = energy[min(frame - 1, len(energy) - 1)]
+        mouth.scale.z = 0.025 + value * 0.13
+        mouth.keyframe_insert(data_path="scale", frame=frame)
+
+    # Smiling expression at the beginning and end.
+    for frame in (1, total_frames):
+        mouth.scale.z = 0.035
+        mouth.keyframe_insert(data_path="scale", frame=frame)
+
+    # Eye blinking.
+    for eye in eyes:
+        for frame in range(35, total_frames - 2, 65):
+            eye.scale.z = 0.025
+            eye.keyframe_insert(data_path="scale", frame=frame)
+            eye.scale.z = 0.19
+            eye.keyframe_insert(data_path="scale", frame=frame + 2)
+
+    cube("Neck", (0, 0.02, 2.95), (0.38, 0.38, 0.52), skin)
+
+    sphere(
+        "Presenter body",
+        (0, 0.08, 2.15),
+        (0.95, 0.57, 0.95),
         shirt,
     )
 
-    # Arms
     left_arm = sphere(
-        "Left moving arm",
-        (-1.02, 0, 1.70),
-        (0.30, 0.32, 0.82),
+        "Left gesturing arm",
+        (-1.0, 0, 2.35),
+        (0.27, 0.28, 0.78),
         shirt,
     )
 
     right_arm = sphere(
-        "Right moving arm",
-        (1.02, 0, 1.70),
-        (0.30, 0.32, 0.82),
+        "Right gesturing arm",
+        (1.0, 0, 2.35),
+        (0.27, 0.28, 0.78),
         shirt,
     )
 
-    animate_object(
-        left_arm,
-        total_frames,
-        rotations=[
-            (1, (0, 0, -0.20)),
-            (total_frames // 2, (0, 0, 0.32)),
-            (total_frames, (0, 0, -0.20)),
-        ],
-    )
+    sphere("Left hand", (-1.05, -0.02, 1.62), (0.20, 0.18, 0.20), skin)
+    sphere("Right hand", (1.05, -0.02, 1.62), (0.20, 0.18, 0.20), skin)
 
-    animate_object(
-        right_arm,
-        total_frames,
-        rotations=[
-            (1, (0, 0, 0.20)),
-            (total_frames // 2, (0, 0, -0.32)),
-            (total_frames, (0, 0, 0.20)),
-        ],
-    )
-
-    # Gentle head movement
-    animate_object(
-        head,
-        total_frames,
-        rotations=[
-            (1, (0, 0, -0.04)),
-            (total_frames // 2, (0, 0.06, 0.04)),
-            (total_frames, (0, 0, -0.04)),
-        ],
-    )
-
-    return torso
+    animate_rotation(left_arm, total_frames, (0, 0, 0.42))
+    animate_rotation(right_arm, total_frames, (0, 0, -0.42))
+    animate_rotation(head, total_frames, (0.05, 0.04, 0.04))
 
 
-def setup_scene(title, total_frames):
-    clear_scene()
+def make_topic_graphics(category, m, total_frames):
+    accent = m["accent"]
+    blue = m["blue"]
 
-    mats = {
-        "skin": material("Warm skin", (0.72, 0.39, 0.22)),
-        "dark": material("Dark hair and mouth", (0.035, 0.025, 0.035)),
-        "shirt": material("Blue shirt", (0.035, 0.20, 0.65), 0.12),
+    if category == "science_space":
+        planet = sphere(
+            "3D planet",
+            (-1.8, 0.5, 4.0),
+            (0.48, 0.48, 0.48),
+            blue,
+        )
+
+        bpy.ops.mesh.primitive_torus_add(
+            major_radius=0.68,
+            minor_radius=0.045,
+            location=(-1.8, 0.5, 4.0),
+        )
+        ring = bpy.context.object
+        ring.name = "Planet ring"
+        ring.data.materials.append(accent)
+        ring.rotation_euler.x = math.radians(65)
+
+        animate_rotation(ring, total_frames, (0.3, 0, 0.5))
+        animate_rotation(planet, total_frames, (0, 0.5, 0))
+
+    elif category == "technology":
+        robot = cube(
+            "3D robot",
+            (1.8, 0.3, 4.0),
+            (0.75, 0.55, 0.75),
+            blue,
+        )
+
+        sphere("Robot eye left", (1.62, -0.02, 4.1), (0.08, 0.06, 0.08), accent)
+        sphere("Robot eye right", (1.98, -0.02, 4.1), (0.08, 0.06, 0.08), accent)
+
+        animate_rotation(robot, total_frames, (0, 0.15, 0.15))
+
+    elif category == "world_history":
+        for x in (-1.8, 1.8):
+            column = cube(
+                "Ancient pillar",
+                (x, 0.5, 3.5),
+                (0.35, 0.40, 2.1),
+                accent,
+            )
+            animate_rotation(column, total_frames, (0, 0.05, 0))
+
+    elif category == "world_trending":
+        globe = sphere(
+            "3D world globe",
+            (-1.8, 0.5, 4.0),
+            (0.48, 0.48, 0.48),
+            blue,
+        )
+        animate_rotation(globe, total_frames, (0, 0.7, 0.5))
+
+    else:
+        for index in range(5):
+            angle = index * math.tau / 5
+            x = math.cos(angle) * 1.8
+            z = 4.0 + math.sin(angle) * 1.1
+
+            obj = sphere(
+                f"Floating 3D object {index}",
+                (x, 0.5, z),
+                (0.13, 0.13, 0.13),
+                accent,
+            )
+
+            obj.keyframe_insert(data_path="location", frame=1)
+            obj.location.z += 0.3
+            obj.keyframe_insert(
+                data_path="location",
+                frame=total_frames,
+            )
+
+
+def setup_scene(category, title, energy, total_frames):
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete(use_global=False)
+
+    m = {
+        "skin": material("Skin", (0.68, 0.36, 0.22)),
+        "hair": material("Hair", (0.025, 0.018, 0.025)),
+        "shirt": material("Blue shirt", (0.025, 0.12, 0.55)),
         "white": material("Eye white", (0.95, 0.95, 0.95)),
-        "iris": material("Eye color", (0.12, 0.35, 0.22)),
-        "background": material("Deep blue background", (0.012, 0.025, 0.11)),
-        "accent": material("Gold accent", (1.0, 0.52, 0.08), 0.25),
+        "iris": material("Green eyes", (0.08, 0.30, 0.18)),
+        "accent": material("Gold graphics", (1.0, 0.48, 0.04)),
+        "blue": material("Graphic blue", (0.03, 0.35, 0.85)),
+        "background": material("Background", (0.008, 0.025, 0.09)),
     }
 
     cube(
-        "Background",
-        (0, 2.0, 2.6),
-        (12, 0.3, 12),
-        mats["background"],
-        0.05,
+        "Studio background",
+        (0, 2, 3),
+        (12, 0.35, 14),
+        m["background"],
     )
 
-    # Decorative floating graphics
-    for index in range(7):
-        angle = index * math.tau / 7
-        x = math.cos(angle) * 2.2
-        z = 2.6 + math.sin(angle) * 2.4
+    make_topic_graphics(category, m, total_frames)
+    make_presenter(m, energy, total_frames)
 
-        orb = sphere(
-            f"Floating 3D graphic {index}",
-            (x, 0.9, z),
-            (0.12, 0.12, 0.12),
-            mats["accent"],
-        )
-
-        orb.keyframe_insert(data_path="location", frame=1)
-        orb.location.z += 0.25
-        orb.keyframe_insert(data_path="location", frame=total_frames)
-
-    create_character(mats, total_frames)
+    labels = {
+        "world_trending": "WORLD TRENDING",
+        "science_space": "SCIENCE AND SPACE",
+        "world_history": "WORLD HISTORY",
+        "technology": "TECHNOLOGY",
+        "viral_stories": "VIRAL STORIES",
+    }
 
     add_text(
-        title[:42],
-        (-2.2, -0.9, 5.3),
-        0.30,
-        mats["accent"],
-        "3D Topic Title",
+        labels.get(category, "AI HINDI HUB"),
+        (-2.0, -1.0, 6.15),
+        0.28,
+        m["accent"],
     )
 
-    # Camera
-    bpy.ops.object.camera_add(location=(0, -11, 2.65))
+    bpy.ops.object.camera_add(location=(0, -13, 3.25))
     camera = bpy.context.object
+
+    target = Vector((0, 0, 3.25))
     camera.rotation_euler = (
-        math.radians(90),
-        0,
-        0,
-    )
+        target - camera.location
+    ).to_track_quat("-Z", "Y").to_euler()
+
     camera.data.type = "ORTHO"
-    camera.data.ortho_scale = 7.6
+    camera.data.ortho_scale = 7.8
     bpy.context.scene.camera = camera
 
-    # Lighting
-    bpy.ops.object.light_add(
-        type="AREA",
-        location=(-4, -5, 7),
-    )
-    key = bpy.context.object
-    key.data.energy = 850
-    key.data.shape = "DISK"
-    key.data.size = 5
-
-    bpy.ops.object.light_add(
-        type="AREA",
-        location=(4, -2, 3),
-    )
-    fill = bpy.context.object
-    fill.data.energy = 450
-    fill.data.size = 4
-
+    # Workbench is used for reliable headless rendering on GitHub runners.
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_EEVEE_NEXT"
-    scene.eevee.taa_render_samples = 16
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.display.shading.light = "STUDIO"
+    scene.display.shading.color_type = "MATERIAL"
+    scene.display.shading.show_shadows = True
+    scene.display.shading.show_cavity = True
+    scene.display.shading.cavity_type = "BOTH"
 
     scene.render.resolution_x = WIDTH
     scene.render.resolution_y = HEIGHT
@@ -328,30 +425,13 @@ def setup_scene(title, total_frames):
     scene.render.ffmpeg.codec = "H264"
     scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
     scene.render.filepath = str(OUTPUT / "3d_presenter.mp4")
-
-    scene.world.color = (0.025, 0.025, 0.025)
-
-
-def get_audio_duration(audio):
-    result = subprocess.run(
-        [
-            "ffprobe",
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            str(audio),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    return float(result.stdout.strip())
+    scene.render.use_file_extension = True
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--audio", required=True)
+    parser.add_argument("--category", default="world_trending")
     parser.add_argument("--title", default="AI Hindi Hub")
     args = parser.parse_args()
 
@@ -360,55 +440,58 @@ def main():
         audio = ROOT / audio
 
     if not audio.is_file():
-        raise FileNotFoundError(audio)
+        raise FileNotFoundError(f"Voiceover missing: {audio}")
 
-    if not shutil.which("ffprobe"):
-        raise RuntimeError("FFprobe is required.")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        raise RuntimeError("FFmpeg and FFprobe are required.")
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
 
-    duration = get_audio_duration(audio)
-    total_frames = max(2, math.ceil(duration * FPS))
+    duration = audio_duration(audio)
+    frames = max(2, math.ceil(duration * FPS))
+    energy = get_voice_energy(audio, frames)
 
-    setup_scene(args.title, total_frames)
-
-    print("Rendering animated 3D presenter...")
-    bpy.ops.render.render(animation=True)
+    setup_scene(
+        args.category,
+        args.title,
+        energy,
+        frames,
+    )
 
     video = OUTPUT / "3d_presenter.mp4"
+    if video.exists():
+        video.unlink()
 
-    if not video.is_file() or video.stat().st_size == 0:
-        raise RuntimeError("3D presenter video was not generated.")
+    print("Rendering original 3D presenter...")
+    bpy.ops.render.render(animation=True)
 
-    if not PLAN.is_file():
-        raise FileNotFoundError(PLAN)
+    if not video.is_file() or video.stat().st_size < 1000:
+        raise RuntimeError("Blender did not produce a valid video.")
 
-    plan = json.loads(PLAN.read_text(encoding="utf-8"))
-
-    plan["visual_source"] = "Blender 3D animated presenter"
-    plan["format"] = "9:16"
-    plan["resolution"] = "540x960"
-
-    plan["scenes"] = [{
-        "scene_number": 1,
+    report = {
+        "title": args.title,
+        "category": args.category,
         "duration_seconds": duration,
-        "narration": args.title,
-        "visual_description": "Animated 3D presenter with facial and hand movement",
+        "fps": FPS,
+        "resolution": f"{WIDTH}x{HEIGHT}",
+        "visual_source": "Original procedural Blender 3D",
+        "audio_driven_mouth_animation": True,
         "video_path": str(video),
-        "video_source": "Blender generated 3D animation",
-    }]
+    }
 
-    plan["total_scenes"] = 1
-
-    PLAN.write_text(
-        json.dumps(plan, ensure_ascii=False, indent=2),
+    (OUTPUT / "3d_animation_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
-    print("SUCCESS: 3D presenter generated.")
-    print("Video:", video)
-    print("Duration:", duration)
+    print("3D RENDER SUCCESS:", video)
 
 
 if __name__ == "__main__":
+    blender_args = (
+        sys.argv[sys.argv.index("--") + 1:]
+        if "--" in sys.argv
+        else []
+    )
+    sys.argv = [sys.argv[0]] + blender_args
     main()
