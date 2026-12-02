@@ -40,7 +40,7 @@ def require_environment_variable(name):
 
     if not value or not value.strip():
         raise RuntimeError(
-            f"Missing required GitHub Actions secret: {name}"
+            f"Missing required GitHub Actions secret or variable: {name}"
         )
 
 
@@ -63,15 +63,15 @@ def main():
     # Step 3: Generate visual scene plan
     run("visual_generator.py")
 
-    # Step 4: Fetch real moving video clips from Pixabay
+    # Step 4: Fetch moving video clips
     require_environment_variable("PIXABAY_API_KEY")
     run("stock_video_fetcher.py")
 
-    # Step 5: Generate metadata and render long-form video
+    # Step 5: Generate long-form metadata and video
     run("metadata_generator.py")
     run("video_editor.py")
 
-    # Step 6: Generate separate Shorts script
+    # Step 6: Generate Shorts script
     run("shorts_content_generator.py")
 
     # Step 7: Generate Shorts voiceover
@@ -92,7 +92,7 @@ def main():
         "output/shorts_subtitles.srt",
     )
 
-    # Step 9: Render Shorts using moving video clips
+    # Step 9: Render vertical Shorts video
     run("shorts_video_editor.py")
 
     # Step 10: Upload only when explicitly enabled
@@ -109,25 +109,26 @@ def main():
             "--for-upload",
         )
 
-        privacy = os.getenv(
-            "YOUTUBE_PRIVACY_STATUS",
-            "unlisted",
-        ).lower()
+        publish_at = os.getenv(
+            "YOUTUBE_PUBLISH_AT",
+            "",
+        ).strip()
 
-        if privacy not in {
-            "private",
-            "unlisted",
-            "public",
-        }:
-            raise ValueError(
-                "YOUTUBE_PRIVACY_STATUS must be "
-                "private, unlisted or public."
+        if not publish_at:
+            raise RuntimeError(
+                "YOUTUBE_PUBLISH_AT is required for scheduled Shorts."
             )
 
         run(
             "youtube_uploader.py",
+            "--video",
+            "output/shorts_video.mp4",
+            "--metadata",
+            "output/youtube_metadata.json",
             "--privacy",
-            privacy,
+            "private",
+            "--publish-at",
+            publish_at,
         )
 
     else:
