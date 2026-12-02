@@ -1,32 +1,30 @@
 
+import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parent
+OUTPUT = ROOT / "output"
 
 
-def run(script, *args):
-    script_path = ROOT / script
+def run_python(script, *args):
+    path = ROOT / script
 
-    if not script_path.is_file():
+    if not path.is_file():
         raise FileNotFoundError(
-            f"Required script missing: {script_path}"
+            f"Required script missing: {path}"
         )
 
     command = [
         sys.executable,
-        str(script_path),
+        str(path),
         *args,
     ]
 
-    print(
-        "\n==>",
-        " ".join(command),
-        flush=True,
-    )
+    print("\n==>", " ".join(command), flush=True)
 
     subprocess.run(
         command,
@@ -35,40 +33,128 @@ def run(script, *args):
     )
 
 
-def require_environment_variable(name):
-    value = os.getenv(name)
+def run_blender(audio, category, title):
+    blender = shutil.which("blender")
 
-    if not value or not value.strip():
+    if not blender:
         raise RuntimeError(
-            f"Missing required GitHub Actions secret or variable: {name}"
+            "Blender is not installed. Check daily.yml installation step."
+        )
+
+    script = ROOT / "blender_presenter.py"
+
+    if not script.is_file():
+        raise FileNotFoundError(script)
+
+    command = [
+        blender,
+        "--background",
+        "--factory-startup",
+        "--python",
+        str(script),
+        "--",
+        "--audio",
+        str(audio),
+        "--category",
+        category,
+        "--title",
+        title,
+    ]
+
+    print("\n==> Rendering original 3D animation", flush=True)
+
+    subprocess.run(
+        command,
+        cwd=ROOT,
+        check=True,
+    )
+
+
+def get_story_details():
+    story_path = OUTPUT / "story.json"
+
+    if not story_path.is_file():
+        raise FileNotFoundError(story_path)
+
+    story = json.loads(
+        story_path.read_text(encoding="utf-8")
+    )
+
+    if not isinstance(story, dict):
+        raise RuntimeError("Story JSON is invalid.")
+
+    title = str(
+        story.get("title", "AI Hindi Hub")
+    ).strip()
+
+    category = str(
+        story.get("genre", "world_trending")
+    ).strip()
+
+    allowed = {
+        "world_trending",
+        "science_space",
+        "world_history",
+        "technology",
+        "viral_stories",
+    }
+
+    if category not in allowed:
+        category = "world_trending"
+
+    if not title:
+        title = "AI Hindi Hub"
+
+    return title, category
+
+
+def check_required_files():
+    required = [
+        OUTPUT / "shorts_voice.mp3",
+        OUTPUT / "shorts_subtitles.srt",
+        OUTPUT / "3d_presenter.mp4",
+        OUTPUT / "shorts_video.mp4",
+    ]
+
+    for path in required:
+        if not path.is_file() or path.stat().st_size == 0:
+            raise RuntimeError(
+                f"Required output missing or empty: {path}"
+            )
+
+
+def require_environment_variable(name):
+    value = os.getenv(name, "").strip()
+
+    if not value:
+        raise RuntimeError(
+            f"Missing required GitHub secret or variable: {name}"
         )
 
 
 def main():
-    print("\n========================================")
-    print(" AI HINDI HUB - VIDEO AUTOMATION")
-    print(" Pixabay Moving Video Pipeline")
-    print("========================================\n")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
 
-    run("install_yt_agent_skills.py")
-    run("yt_agent_orchestrator.py")
+    print("\n======================================")
+    print(" AI HINDI HUB - 3D SHORTS PIPELINE")
+    print("======================================\n")
 
-    run("content_planner.py")
-    run("story_generator.py")
-    run("voice_generator.py")
-    run("subtitle_generator.py")
+    # 1. Prepare agents and topic plan.
+    run_python("install_yt_agent_skills.py")
+    run_python("yt_agent_orchestrator.py")
+    run_python("content_planner.py")
 
-    run("visual_generator.py")
+    # 2. Research-based story and metadata.
+    run_python("story_generator.py")
+    title, category = get_story_details()
 
-    require_environment_variable("PIXABAY_API_KEY")
-    run("stock_video_fetcher.py")
+    run_python("metadata_generator.py")
 
-    run("metadata_generator.py")
-    run("video_editor.py")
+    # 3. Create a short narration.
+    run_python("shorts_content_generator.py")
 
-    run("shorts_content_generator.py")
-
-    run(
+    # 4. Generate the Hindi voice and subtitles.
+    run_python(
         "voice_generator.py",
         "--input",
         "output/shorts_script.txt",
@@ -76,7 +162,7 @@ def main():
         "output/shorts_voice.mp3",
     )
 
-    run(
+    run_python(
         "subtitle_generator.py",
         "--input",
         "output/shorts_script.txt",
@@ -84,17 +170,25 @@ def main():
         "output/shorts_subtitles.srt",
     )
 
-    run("shorts_video_editor.py")
+    # 5. Render a procedural 3D presenter animation.
+    run_blender(
+        "output/shorts_voice.mp3",
+        category,
+        title,
+    )
+
+    # 6. Compose vertical Shorts with narration and captions.
+    run_python("shorts_video_editor.py")
+
+    check_required_files()
 
     upload = (
-        os.getenv(
-            "UPLOAD_TO_YOUTUBE",
-            "false",
-        ).lower() == "true"
+        os.getenv("UPLOAD_TO_YOUTUBE", "false").lower()
+        == "true"
     )
 
     if upload:
-        run(
+        run_python(
             "policy_guard.py",
             "--for-upload",
         )
@@ -106,42 +200,49 @@ def main():
 
         if not publish_at:
             raise RuntimeError(
-                "YOUTUBE_PUBLISH_AT is required for scheduled Shorts."
+                "YOUTUBE_PUBLISH_AT is required for scheduled publishing."
             )
 
-        privacy_status = os.getenv(
+        privacy = os.getenv(
             "YOUTUBE_PRIVACY_STATUS",
             "private",
         ).strip().lower()
 
-        if privacy_status != "private":
+        if privacy != "private":
             raise RuntimeError(
                 "Scheduled YouTube publishing requires private visibility."
             )
 
-        run(
+        require_environment_variable("YOUTUBE_CLIENT_ID")
+        require_environment_variable("YOUTUBE_CLIENT_SECRET")
+        require_environment_variable("YOUTUBE_REFRESH_TOKEN")
+
+        run_python(
             "youtube_uploader.py",
             "--video",
             "output/shorts_video.mp4",
             "--metadata",
             "output/youtube_metadata.json",
             "--privacy",
-            privacy_status,
+            privacy,
             "--publish-at",
             publish_at,
         )
-
     else:
-        run("policy_guard.py")
+        run_python("policy_guard.py")
 
         print(
-            "\n========================================\n"
-            "VIDEO GENERATION COMPLETED\n"
-            "========================================\n"
-            "Long-form video: output/final_video.mp4\n"
-            "Shorts video: output/shorts_video.mp4\n"
-            "YouTube upload: SKIPPED (safe default)\n"
+            "\nYouTube upload skipped. "
+            "Generation-only mode is active."
         )
+
+    print("\n======================================")
+    print(" 3D SHORTS PIPELINE COMPLETED")
+    print("======================================")
+    print("Final video: output/shorts_video.mp4")
+    print("3D render: output/3d_presenter.mp4")
+    print("Voice: output/shorts_voice.mp3")
+    print("Subtitles: output/shorts_subtitles.srt")
 
 
 if __name__ == "__main__":
