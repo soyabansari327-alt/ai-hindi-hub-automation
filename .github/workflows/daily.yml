@@ -17,7 +17,7 @@ on:
         default: world_trending
 
       upload_to_youtube:
-        description: "Upload video to YouTube?"
+        description: "Upload Shorts to YouTube?"
         required: true
         type: choice
         options:
@@ -34,15 +34,11 @@ on:
           - "true"
         default: "false"
 
-      privacy_status:
-        description: "YouTube video visibility"
+      publish_at:
+        description: "Scheduled publish time (India time)"
         required: true
-        type: choice
-        options:
-          - unlisted
-          - private
-          - public
-        default: unlisted
+        type: string
+        default: "2026-12-05T19:00:00+05:30"
 
   schedule:
     - cron: "30 3 * * *"
@@ -68,7 +64,7 @@ jobs:
 
       UPLOAD_TO_YOUTUBE: ${{ github.event.inputs.upload_to_youtube || 'false' }}
       YOUTUBE_POLICY_APPROVED: ${{ github.event.inputs.policy_approved || 'false' }}
-      YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'unlisted' }}
+      YOUTUBE_PUBLISH_AT: ${{ github.event.inputs.publish_at || '' }}
 
     steps:
       - name: Checkout repository
@@ -110,11 +106,7 @@ jobs:
                   + ", ".join(missing)
               )
 
-          if os.getenv(
-              "UPLOAD_TO_YOUTUBE",
-              "false"
-          ).lower() == "true":
-
+          if os.getenv("UPLOAD_TO_YOUTUBE", "false").lower() == "true":
               youtube = [
                   "YOUTUBE_CLIENT_ID",
                   "YOUTUBE_CLIENT_SECRET",
@@ -130,6 +122,11 @@ jobs:
                   raise SystemExit(
                       "Missing YouTube secrets: "
                       + ", ".join(missing)
+                  )
+
+              if not os.getenv("YOUTUBE_PUBLISH_AT", "").strip():
+                  raise SystemExit(
+                      "Missing scheduled YouTube publish time."
                   )
 
           print("Required secrets check passed.")
