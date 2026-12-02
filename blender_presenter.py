@@ -420,6 +420,8 @@ def setup_scene(category, title, energy, total_frames):
     scene.frame_start = 1
     scene.frame_end = total_frames
 
+    # Blender 5.0: select video media type before FFMPEG output.
+    scene.render.image_settings.media_type = "VIDEO"
     scene.render.image_settings.file_format = "FFMPEG"
     scene.render.ffmpeg.format = "MPEG4"
     scene.render.ffmpeg.codec = "H264"
